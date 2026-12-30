@@ -6083,6 +6083,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "virtax-powercut"
+version = "0.0.0"
+dependencies = [
+ "anyhow",
+ "clap",
+ "serde_json",
+ "tokio",
+ "tokio-stream",
+ "virtax",
+]
+
+[[package]]
 name = "virtax-program"
 version = "0.0.0"
 dependencies = [
@@ -6230,6 +6242,7 @@ dependencies = [
  "tracing",
  "tracing-opentelemetry",
  "vhost",
+ "virtax-device",
  "virtax-host-module",
  "virtax-init-proto",
  "virtax-machine",
