@@ -129,9 +129,17 @@ pub fn serve(device: impl Device) -> anyhow::Result<()> {
 pub fn serve_with<D: Device>(
     make: impl FnOnce(Waker) -> anyhow::Result<D>,
 ) -> anyhow::Result<()> {
+    serve_on(session()?, make)
+}
+
+/// As [`serve_with`], on a session the program has already.
+pub fn serve_on<D: Device>(
+    session: UnixStream,
+    make: impl FnOnce(Waker) -> anyhow::Result<D>,
+) -> anyhow::Result<()> {
     let waker = Waker::new()?;
     let device = make(waker.clone())?;
-    session::Session::new(session()?, waker, device)?.run()
+    session::Session::new(session, waker, device)?.run()
 }
 
 /// The argument after `name` on the command line, such as a device's own.
