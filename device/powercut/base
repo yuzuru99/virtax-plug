@@ -49,9 +49,13 @@ machine=$(vx --json machine create "$disk" --name powercut-base --cpus 2 --memor
     --net "eth0=$network" -- sleep infinity | found mch)
 [ -n "$machine" ] || fail "no machine was made"
 within 60 vx machine exec "$machine" -- true || fail "the machine does not answer"
+vx machine exec "$machine" -- apt-get update -qq -o APT::Update::Error-Mode=any >&2 || fail "\
+the machine reaches no network to install from.
+Where Docker or ufw is, a host forwards nothing of its machines until told to:
+    sudo iptables -I DOCKER-USER -s 10.64.0.0/10 -j ACCEPT
+    sudo iptables -I DOCKER-USER -d 10.64.0.0/10 -m conntrack --ctstate RELATED,ESTABLISHED -j ACCEPT"
 vx machine exec "$machine" -- sh -ec '
     export DEBIAN_FRONTEND=noninteractive
-    apt-get update -qq
     apt-get install -y -qq --no-install-recommends \
         e2fsprogs git python3 python3-lmdb python3-plyvel redis-server sqlite3
     sync' >&2 || fail "what the scenarios run is not in it"

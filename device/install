@@ -1,8 +1,9 @@
 #!/bin/sh
 # Puts this repository's build in place of the Virtax on this host, a cluster
 # of one, and lists the fickle disk. What was there is kept beside it, as
-# NAME.before. A machine ends with its monitor, which is of the build too: this
-# changes nothing while a machine runs here.
+# NAME.before, but its state is not: the cluster takes up this build's rules
+# within seconds, and the release does not read them. A machine ends with its
+# monitor, which is of the build too: this changes nothing while one runs here.
 set -eu
 fail() {
     echo "device/install: $*" >&2
@@ -11,6 +12,8 @@ fail() {
 [ "$(id -u)" = 0 ] || fail "it changes this host's Virtax: run it as root"
 here=$(cd "$(dirname "$0")/.." && pwd)
 built=${CARGO_TARGET_DIR:-$here/target}/release
+release=0.1.26
+roles="control worker ingress"
 bin=/usr/local/bin
 devices=/usr/lib/virtax/devices
 ours="$bin/virtax-control $bin/virtax-worker $bin/virtax-vmm $bin/virtax-ingress $bin/vx
@@ -26,6 +29,12 @@ none_runs() {
     done
 }
 
+# The releases after it have rules of their own with the numbers of this
+# build's, and would leave a state it takes for another.
+for role in $roles; do
+    has=$(head -n 1 "/var/lib/virtax/installed-server-version-$role" 2> /dev/null || true)
+    [ "$has" = "$release" ] || fail "this host's Virtax ($role) is ${has:-not here}, and this build goes on $release alone: install that first (README, Run it)"
+done
 for place in $ours; do
     [ -x "$built/${place##*/}" ] || fail "$built/${place##*/} is not there: build it first"
 done
@@ -42,7 +51,13 @@ for place in $ours; do
     mv "$place.new" "$place"
 done
 install -D -m 644 "$here/device/programs/fickle.toml" /etc/virtax/devices/fickle.toml
+ln -sf "$devices/fickle" "$bin/fickle"
+# A cluster of one waits for no other node before it takes up the rules.
+for role in $roles; do
+    grep -q '^raise_after' "/etc/virtax/$role.toml" ||
+        sed -i '0,/^\[common\]$/s//[common]\nraise_after = 10/' "/etc/virtax/$role.toml"
+done
 pkill -x virtax-vmm || true
 systemctl restart virtax-control virtax-storage
 systemctl start virtax-worker virtax-ingress
-echo "done: vx node list says once the worker has fickle"
+echo "done: within a minute, $bin/vx node list shows fickle at the worker"
