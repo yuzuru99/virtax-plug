@@ -46,7 +46,7 @@ A disk says "got it" as soon as a write is in its cache. The write is safe only 
 That goes at some 400 power cuts a minute. This is the village from the video, as the tool prints it:
 
 ```console
-$ powercut --base DISK scenarios/journal --env HOW=wrong --how carry
+$ sudo -E powercut --base DISK device/powercut/scenarios/journal --env HOW=wrong --how carry
 flush 1  6 writes not certain (24 KiB), the machine held for 6.5 ms
   ································###############################·
   64 power cuts (carry), 31 broken
@@ -145,7 +145,7 @@ command = ["/usr/lib/virtax/devices/fickle", "--fd", "{fd}", "--machine", "{mach
 Then give it to a new machine, or to one that is running:
 
 ```sh
-vx machine create DISK --device odd=fickle
+vx machine create DISK --device odd=fickle -- sleep infinity
 vx machine plug MACHINE served odd fickle
 ```
 
@@ -162,14 +162,14 @@ We forked a machine while it was appending to a file there, and both copies went
 
 ![A machine and its disk on their way from one server to the other, with a request halfway between them](device/images/move.jpg)
 
-This write takes eight seconds. It began on one server and was answered on another:
+This write takes eight seconds. It began on one server and was answered on another. The lines in between are what `sudo fickle tell MACHINE odd state` said on the worker that had it:
 
 ```console
-$ fickle tell writer odd delay 8000
-$ vx machine exec writer -- dd if=/dev/zero of=/dev/vdb bs=4k count=1 oflag=direct &
+$ sudo fickle tell MACHINE odd delay 8000
+$ vx machine exec MACHINE -- dd if=/dev/zero of=/dev/vdb bs=4k count=1 oflag=direct &
   the disk on worker-0:  its time 4.3 s   writes under way: 1   answered: 0
-$ vx machine move writer --to worker-1 --wait
-The machine writer is on worker-1.
+$ vx machine move MACHINE --to worker-1 --wait
+The machine MACHINE is on worker-1.
   the disk on worker-1:  its time 5.1 s   writes under way: 1   answered: 0
   the disk on worker-1:  its time 11.8 s   writes under way: 0   answered: 1
 4096 bytes (4.1 kB, 4.0 KiB) copied, 8.00726 s, 0.5 kB/s
@@ -188,13 +188,13 @@ A request that was lost would never end. One answered twice, or in the wrong mac
 | Ran Virtax's own tests with the change | some 4,400 pass, one was not run ([more](#tests)) |
 
 ```console
-$ ledger --base DISK --forks 60 --seed 7
+$ sudo -E ledger --base DISK --forks 60 --seed 7
 108 machines of 48 families, up to 4 forks deep, in 213.8 s
 5738399 requests were made and answered; 1859 of them were under way in a capture, 32 at most in one
 0 wrong
 
-$ ledger --base DISK --moves 100 --between worker-0 worker-1 --requests 900000
-100 moves between worker-0 and worker-1 in 116.8 s, with 31 requests under way at one
+$ sudo -E ledger --base DISK --moves 100 --between worker-0 worker-1 --requests 900000
+100 moves between worker-0 and worker-1 in 118.2 s, with 30 requests under way at one
 900000 requests were made and answered
 0 wrong
 ```
@@ -232,21 +232,29 @@ What others do, as far as we could find:
 
 ## Run it
 
-You need one Linux server with KVM, set up as [a Virtax cluster of one](https://docs.virtax.dev/setup/install) with version 0.1.26. Then, from this repository:
+You need one Linux server that you can spare, with KVM and a kernel of 6.17 or later, set up as [a Virtax cluster of one](https://docs.virtax.dev/setup/install/one-server) with version **0.1.26**, by this in its `cluster.toml` in place of `"latest"`:
+
+```toml
+[release]
+version = "0.1.26"
+```
+
+A newer release does not do: it keeps the cluster's state by other rules, and `device/install` refuses it. Then, on the server, from this repository:
 
 ```sh
-./setup --release                    # the build tools Virtax needs
+./setup --release                    # Rust, and the other build tools Virtax needs
+. ~/.cargo/env
 cargo build --release -p virtax-control -p virtax-worker -p virtax-vmm -p virtax-ingress -p virtax-cli \
     -p virtax-devices -p virtax-powercut
 sudo device/install                  # puts them in place of the installed ones, and lists fickle
+export PATH=/usr/local/bin:$PATH     # this build's vx, before one you installed
+vx node list                         # within a minute, fickle is among the worker's features
 ```
 
-The last step replaces the machines' monitors too, so it changes nothing while a machine runs on the server: stop them first.
-
-The cluster takes up served devices once all its nodes run this build and its rules are raised. That happens by itself after an hour, and `vx node list` then shows `fickle`. With `raise_after = 10` under `[common]` in `control.toml`, `worker.toml` and `ingress.toml` in `/etc/virtax`, and those three services restarted, it takes ten seconds.
+The build takes about 11 minutes on 4 processors and 16 GB. `device/install` replaces the machines' monitors too, so it changes nothing while a machine runs on the server: stop them first. There is no way back to the release with the same state, as the cluster takes up this build's rules at once.
 
 ```sh
-# A disk with git, sqlite3 and python3 for the scenarios to boot from.
+# A disk with git, sqlite3 and python3 for the scenarios to boot from: its id is printed.
 device/powercut/base
 
 sudo -E powercut --base DISK device/powercut/scenarios/sqlite --how carry --live
@@ -266,7 +274,7 @@ In a cluster of several workers, `--on NAME` says which one this is: the tools s
 
 ```sh
 cargo test -p virtax-device -p virtax-powercut
-sudo -E cargo test -p virtax-vmm --lib -- --ignored served::tests     # needs /dev/kvm
+sudo -E env "PATH=$PATH" cargo test -p virtax-vmm --lib -- --ignored served::tests     # needs /dev/kvm
 ```
 
 The first has a machine that means harm put on a queue what no driver would. The second is thirteen tests of the monitor's side against a program that runs as a worker's would: a request under way in three forks, a device's clock over a hold, every request answered once over 200 stops, and programs that hang, say too much, or end at the worst moment.
