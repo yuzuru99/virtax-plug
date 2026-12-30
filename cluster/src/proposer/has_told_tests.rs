@@ -2,7 +2,7 @@ use super::*;
 use crate::state::{ControlBuild, ControlBuilds, Members, State};
 use virtax_machine::proto::{Architecture, Has};
 
-const ARM: Has = Has {
+const ARM: Has = Has { device_programs: Vec::new(),
     architecture: Architecture::Arm64 as i32,
     interrupt_controllers: Vec::new(),
 };
@@ -72,7 +72,7 @@ fn an_arm64_worker_says_it_is_held_up_until_the_cluster_applies_the_eighth_rules
         crate::held_for_architecture(
             &state(7),
             "w-1",
-            Has {
+            Has { device_programs: Vec::new(),
                 architecture: Architecture::X8664 as i32,
                 interrupt_controllers: Vec::new(),
             }
@@ -101,7 +101,7 @@ fn at_the_eighth_rules_an_arm64_worker_is_held_until_the_state_records_what_its_
         crate::held_for_architecture(
             &state(8),
             "w-1",
-            Has {
+            Has { device_programs: Vec::new(),
                 architecture: Architecture::X8664 as i32,
                 interrupt_controllers: Vec::new(),
             }

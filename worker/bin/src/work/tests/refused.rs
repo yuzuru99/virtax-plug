@@ -137,7 +137,7 @@ async fn a_worker_started_again_beside_a_running_machine_freezes_what_a_copy_fro
             link: Link::open(link_at.clone(), local.clone()),
             memory: Arc::new(memory.clone()),
             processes: processes.clone(),
-            paths: Paths {
+            paths: Paths { devices: Default::default(),
                 vmm: "virtax-vmm".into(),
                 vmms: directory.path().join("vmm"),
                 blocks: directory.path().join("blocks.sock"),
@@ -165,7 +165,7 @@ async fn a_worker_started_again_beside_a_running_machine_freezes_what_a_copy_fro
         &local,
         Want::Create {
             machine: "m".into(),
-            shape: Shape {
+            shape: Shape { served: Vec::new(),
                 cpus: 1,
                 memory: 64 * MIB,
                 boot: "root".into(),

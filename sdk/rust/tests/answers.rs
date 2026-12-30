@@ -188,7 +188,7 @@ async fn an_egress_rule_read_back_is_never_narrowed_to_fewer_ports_or_widened_to
         .iter()
         .find_map(|device| match device {
             virtax::Device::Net(net) => Some(net.egress.clone()),
-            virtax::Device::Block(_) => None,
+            virtax::Device::Block(_) | virtax::Device::Served(_) => None,
         })
         .unwrap();
     let virtax::Egress::Rules(rules) = rules else {

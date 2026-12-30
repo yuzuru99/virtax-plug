@@ -302,6 +302,7 @@ async fn a_device_without_a_name_gets_the_next_free_one() {
         .map(|plug| match plug.device.unwrap().kind.unwrap() {
             model::device::Kind::Block(block) => block.name,
             model::device::Kind::Net(net) => net.name,
+            model::device::Kind::Served(served) => served.name,
         })
         .collect();
     assert_eq!(names, ["block0", "block1", "net0"]);

@@ -48,7 +48,7 @@ fn worker(state: &mut State, name: &str, architecture: Architecture, disk: Optio
             at: String::from("10.0.0.9"),
             kind: proto::NodeKind::Worker as i32,
             applies: Some(crate::APPLIES),
-            has: Some(Has {
+            has: Some(Has { device_programs: Vec::new(),
                 architecture: architecture as i32,
                 interrupt_controllers: Vec::new(),
             }),

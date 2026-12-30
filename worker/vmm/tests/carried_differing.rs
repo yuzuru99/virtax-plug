@@ -156,7 +156,7 @@ impl Bench {
         std::fs::copy(wanted("VIRTAX_TRY_ROOT"), &boot_file).expect("the root is copied");
         let data = directory.path().join("data.img");
         std::fs::write(&data, vec![7u8; 16 << 20]).expect("the data disk is written");
-        let fittings = Fittings {
+        let fittings = Fittings { servers: Default::default(),
             interrupt_controller: fitting::InterruptController::GicV3,
             seen: None,
             boot: fitting::Boot::Kernel {
@@ -192,7 +192,7 @@ impl Bench {
     }
 
     fn machine(&self, rest: Vec<Block>) -> Machine {
-        Machine {
+        Machine { served: Vec::new(),
             id: MachineId::from("virtax-carried-differing"),
             cpus: 1,
             memory: Bytes(256 * MIB),

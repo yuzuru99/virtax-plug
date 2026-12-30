@@ -94,7 +94,7 @@ async fn a_wait_for_what_the_storage_server_says_makes_no_view_of_the_cluster() 
         link: Link::open(link_at, local.clone()),
         memory: Arc::new(FakeMemory::default()),
         processes: Arc::new(FakeProcesses::default()),
-        paths: Paths {
+        paths: Paths { devices: Default::default(),
             vmm: "virtax-vmm".into(),
             vmms: directory.path().join("vmm"),
             blocks: directory.path().join("blocks.sock"),

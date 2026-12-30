@@ -596,7 +596,7 @@ fn joined(name: &str) -> Change {
             at: String::from("10.0.0.9"),
             kind: kind as i32,
             applies: Some(virtax_cluster::APPLIES),
-            has: Some(model::Has {
+            has: Some(model::Has { device_programs: Vec::new(),
                 architecture: model::Architecture::X8664 as i32,
                 interrupt_controllers: Vec::new(),
             }),
@@ -1109,7 +1109,7 @@ async fn a_learner_given_the_leader_s_state_by_a_snapshot_holds_every_row_of_eve
                     .flat_map(|shape| &shape.devices)
                     .filter_map(|device| match device.kind.as_ref()? {
                         model::device::Kind::Block(block) => Some(block.disk.as_str()),
-                        model::device::Kind::Net(_) => None,
+                        model::device::Kind::Net(_) | model::device::Kind::Served(_) => None,
                     })
                     .collect();
                 let holder = made

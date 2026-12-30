@@ -267,7 +267,7 @@ async fn reaches_inside_a_machine_through_its_vmm() {
 
     let memory = 1u64 << 30;
     vmm.take(TakeRequest {
-        machine: Some(machine::Machine {
+        machine: Some(machine::Machine { served: Vec::new(),
             id: "virtax-inside".into(),
             cpus: 2,
             memory,
@@ -288,7 +288,7 @@ async fn reaches_inside_a_machine_through_its_vmm() {
             }),
             nets: Vec::new(),
         }),
-        fittings: Some(Fittings {
+        fittings: Some(Fittings { servers: Default::default(),
             interrupt_controller: virtax_vmm::proto::saved::InterruptController::GicV3.into(),
             seen: None,
             boot: Some(fittings::Boot::Kernel(KernelBoot {

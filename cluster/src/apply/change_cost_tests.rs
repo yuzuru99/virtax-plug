@@ -47,7 +47,7 @@ fn made(shape: Shape) -> State {
                     at: format!("10.0.{}.{}", at / 200, at % 200 + 2),
                     kind: proto::NodeKind::Worker as i32,
                     applies: Some(crate::APPLIES),
-                    has: Some(virtax_machine::proto::Has {
+                    has: Some(virtax_machine::proto::Has { device_programs: Vec::new(),
                         architecture: virtax_machine::proto::Architecture::X8664 as i32,
                         interrupt_controllers: Vec::new(),
                     }),
@@ -354,7 +354,7 @@ const THOUSANDS: Shape = Shape {
 fn from_the_thirteenth_rules_a_pick_reads_each_machine_counted_on_a_worker_once() {
     let state = made(THOUSANDS);
     assert!(crate::rules::thirteenth(&state));
-    let need = place::Need {
+    let need = place::Need { programs: Default::default(),
         cpus: 1,
         memory: 1 << 30,
         reach: place::Reach::Anywhere,

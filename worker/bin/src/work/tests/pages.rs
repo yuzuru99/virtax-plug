@@ -43,7 +43,7 @@ async fn a_coming_machines_pages_are_written_into_its_regions_here_and_let_go_if
         &local,
         Want::Create {
             machine: "m".into(),
-            shape: Shape {
+            shape: Shape { served: Vec::new(),
                 cpus: 1,
                 memory: 64 * MIB,
                 boot: "root".into(),
@@ -120,7 +120,7 @@ async fn a_coming_machines_pages_are_written_into_its_regions_here_and_let_go_if
         link: Link::open(directory.path().join("link.sock"), local.clone()),
         memory: Arc::new(memory.clone()),
         processes: processes.clone(),
-        paths: Paths {
+        paths: Paths { devices: Default::default(),
             vmm: "virtax-vmm".into(),
             vmms: directory.path().join("vmm"),
             blocks: directory.path().join("blocks.sock"),
@@ -239,7 +239,7 @@ async fn the_pages_sent_straight_stand_in_place_of_the_layer_they_were_sent_from
         &local,
         Want::Create {
             machine: "m".into(),
-            shape: Shape {
+            shape: Shape { served: Vec::new(),
                 cpus: 1,
                 memory: 64 * MIB,
                 boot: "root".into(),
@@ -316,7 +316,7 @@ async fn the_pages_sent_straight_stand_in_place_of_the_layer_they_were_sent_from
         link: Link::open(directory.path().join("link.sock"), local.clone()),
         memory: Arc::new(memory.clone()),
         processes: processes.clone(),
-        paths: Paths {
+        paths: Paths { devices: Default::default(),
             vmm: "virtax-vmm".into(),
             vmms: directory.path().join("vmm"),
             blocks: directory.path().join("blocks.sock"),

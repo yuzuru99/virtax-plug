@@ -98,7 +98,7 @@ async fn a_hand_over_the_other_worker_does_not_take_in_time_is_called_off_and_th
         &local,
         Want::Create {
             machine: "m".into(),
-            shape: Shape {
+            shape: Shape { served: Vec::new(),
                 cpus: 1,
                 memory: 64 * MIB,
                 boot: "root".into(),
@@ -125,7 +125,7 @@ async fn a_hand_over_the_other_worker_does_not_take_in_time_is_called_off_and_th
         link: Link::open(link_at, local.clone()),
         memory: Arc::new(memory.clone()),
         processes: processes.clone(),
-        paths: Paths {
+        paths: Paths { devices: Default::default(),
             vmm: "virtax-vmm".into(),
             vmms: directory.path().join("vmm"),
             blocks: directory.path().join("blocks.sock"),
@@ -222,7 +222,7 @@ async fn a_hand_over_taken_up_after_the_move_was_forgotten_takes_nothing() {
         &local,
         Want::Create {
             machine: "m".into(),
-            shape: Shape {
+            shape: Shape { served: Vec::new(),
                 cpus: 1,
                 memory: 64 * MIB,
                 boot: "root".into(),
@@ -257,7 +257,7 @@ async fn a_hand_over_taken_up_after_the_move_was_forgotten_takes_nothing() {
         link: Link::open(directory.path().join("link.sock"), local.clone()),
         memory: Arc::new(FakeMemory::default()),
         processes: processes.clone(),
-        paths: Paths {
+        paths: Paths { devices: Default::default(),
             vmm: "virtax-vmm".into(),
             vmms: directory.path().join("vmm"),
             blocks: directory.path().join("blocks.sock"),
@@ -375,7 +375,7 @@ async fn a_hand_over_taken_up_before_the_move_is_forgotten_leaves_nothing_once_i
         &local,
         Want::Create {
             machine: "m".into(),
-            shape: Shape {
+            shape: Shape { served: Vec::new(),
                 cpus: 1,
                 memory: 64 * MIB,
                 boot: "root".into(),
@@ -410,7 +410,7 @@ async fn a_hand_over_taken_up_before_the_move_is_forgotten_leaves_nothing_once_i
         link: Link::open(directory.path().join("link.sock"), local.clone()),
         memory: Arc::new(FakeMemory::default()),
         processes: processes.clone(),
-        paths: Paths {
+        paths: Paths { devices: Default::default(),
             vmm: "virtax-vmm".into(),
             vmms: directory.path().join("vmm"),
             blocks: directory.path().join("blocks.sock"),
@@ -600,7 +600,7 @@ async fn a_move_that_asks_for_a_shorter_stillness_is_called_off_beyond_it_and_no
         &local,
         Want::Create {
             machine: "m".into(),
-            shape: Shape {
+            shape: Shape { served: Vec::new(),
                 cpus: 1,
                 memory: 64 * MIB,
                 boot: "root".into(),
@@ -627,7 +627,7 @@ async fn a_move_that_asks_for_a_shorter_stillness_is_called_off_beyond_it_and_no
         link: Link::open(link_at, local.clone()),
         memory: Arc::new(memory.clone()),
         processes: processes.clone(),
-        paths: Paths {
+        paths: Paths { devices: Default::default(),
             vmm: "virtax-vmm".into(),
             vmms: directory.path().join("vmm"),
             blocks: directory.path().join("blocks.sock"),

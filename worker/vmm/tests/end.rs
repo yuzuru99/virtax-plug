@@ -252,7 +252,7 @@ async fn powers_off(never: bool) {
     let (seen, typing) = console_of(&mut vmm).await;
     let memory = 512 << 20;
     vmm.take(TakeRequest {
-        machine: Some(machine::Machine {
+        machine: Some(machine::Machine { served: Vec::new(),
             id: "virtax-try-end".into(),
             cpus: 2,
             memory,
@@ -267,7 +267,7 @@ async fn powers_off(never: bool) {
             }),
             nets: Vec::new(),
         }),
-        fittings: Some(Fittings {
+        fittings: Some(Fittings { servers: Default::default(),
             interrupt_controller: virtax_vmm::proto::saved::InterruptController::GicV3.into(),
             seen: None,
             boot: Some(fittings::Boot::Kernel(KernelBoot {

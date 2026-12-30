@@ -9,7 +9,7 @@ pub fn first_report(from: &str) -> UsageRequest {
     UsageRequest {
         from: from.to_owned(),
         usage: Some(Usage {
-            has: Some(Has {
+            has: Some(Has { device_programs: Vec::new(),
                 architecture: Architecture::X8664 as i32,
                 interrupt_controllers: Vec::new(),
             }),

@@ -12,7 +12,7 @@ fn join(state: &mut State, name: &str, has: Option<i32>) -> proto::Member {
             at: String::from("10.0.0.9"),
             kind: proto::NodeKind::Worker as i32,
             applies: Some(crate::APPLIES),
-            has: has.map(|architecture| Has {
+            has: has.map(|architecture| Has { device_programs: Vec::new(),
                 architecture,
                 interrupt_controllers: Vec::new(),
             }),
@@ -136,7 +136,7 @@ fn refused_of(outcome: &Outcome) -> &Refusal {
 #[test]
 fn an_architecture_no_build_knows_is_covered_by_nothing() {
     let unknown = 7;
-    let has = |architecture| Has {
+    let has = |architecture| Has { device_programs: Vec::new(),
         architecture,
         interrupt_controllers: Vec::new(),
     };

@@ -552,7 +552,7 @@ pub(super) async fn hand_over_shaped(
         &local,
         Want::Create {
             machine: name.into(),
-            shape: Shape {
+            shape: Shape { served: Vec::new(),
                 cpus: 1,
                 memory: 64 * MIB,
                 boot: "root".into(),
@@ -585,7 +585,7 @@ pub(super) async fn hand_over_shaped(
         link,
         memory: Arc::new(memory.clone()),
         processes: processes.clone(),
-        paths: Paths {
+        paths: Paths { devices: Default::default(),
             vmm: "virtax-vmm".into(),
             vmms: directory.path().join("vmm"),
             blocks: directory.path().join("blocks.sock"),

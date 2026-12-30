@@ -356,7 +356,7 @@ impl Bench {
                     // The workers are of this build: only the control
                     // node's may be older.
                     applies: Some(virtax_cluster::APPLIES),
-                    has: Some(virtax_machine::proto::Has {
+                    has: Some(virtax_machine::proto::Has { device_programs: Vec::new(),
                         architecture: virtax_machine::proto::Architecture::X8664 as i32,
                         interrupt_controllers: Vec::new(),
                     }),
@@ -806,7 +806,7 @@ impl Side {
                     link: Link::open(directory.join("link.sock"), slowed),
                     memory: Arc::new(memories),
                     processes,
-                    paths: Paths {
+                    paths: Paths { devices: Default::default(),
                         vmm: "virtax-vmm".into(),
                         vmms: directory.join("vmm"),
                         blocks: directory.join("blocks.sock"),

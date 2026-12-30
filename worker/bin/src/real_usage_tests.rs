@@ -304,7 +304,7 @@ async fn the_worker_makes_a_disk_from_its_image_at_the_size_the_cluster_holds_fo
             at: worker_at.to_string(),
             kind: NodeKind::Worker.into(),
             applies: Some(virtax_cluster::APPLIES),
-            has: Some(virtax_machine::proto::Has {
+            has: Some(virtax_machine::proto::Has { device_programs: Vec::new(),
                 architecture: virtax_machine::proto::Architecture::X8664 as i32,
                 interrupt_controllers: Vec::new(),
             }),

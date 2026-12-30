@@ -36,7 +36,7 @@ fn machine(cpus: u32) -> Machine {
         name: BlockName::from("boot"),
         volume: VolumeName::from("virtax-inside-resized"),
     };
-    Machine {
+    Machine { served: Vec::new(),
         id: MachineId::from("virtax-inside-resized"),
         cpus,
         memory: Bytes(GIB),
@@ -57,7 +57,7 @@ fn machine(cpus: u32) -> Machine {
 }
 
 fn fittings(disk: &Path) -> Fittings {
-    Fittings {
+    Fittings { servers: Default::default(),
         interrupt_controller: fitting::InterruptController::GicV3,
         seen: None,
         boot: fitting::Boot::Kernel {

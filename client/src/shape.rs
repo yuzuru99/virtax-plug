@@ -2274,7 +2274,7 @@ mod tests {
     #[test]
     fn a_worker_says_what_its_host_has_under_has() {
         let said = cluster::Member {
-            has: Some(machine::Has {
+            has: Some(machine::Has { device_programs: Vec::new(),
                 architecture: machine::Architecture::Arm64.into(),
                 interrupt_controllers: Vec::new(),
             }),
@@ -2298,7 +2298,7 @@ mod tests {
                     at: "10.0.0.2".into(),
                 })),
             }),
-            has: Some(machine::Has {
+            has: Some(machine::Has { device_programs: Vec::new(),
                 architecture: machine::Architecture::Arm64.into(),
                 interrupt_controllers: Vec::new(),
             }),
@@ -2315,7 +2315,7 @@ mod tests {
         let control = cluster::Control {
             name: "control-1".into(),
             at: "10.0.0.3".into(),
-            has: Some(machine::Has {
+            has: Some(machine::Has { device_programs: Vec::new(),
                 architecture: machine::Architecture::X8664.into(),
                 interrupt_controllers: Vec::new(),
             }),
@@ -2355,7 +2355,7 @@ mod tests {
     #[test]
     fn a_worker_says_every_interrupt_controller_it_gives() {
         let said = cluster::Member {
-            has: Some(machine::Has {
+            has: Some(machine::Has { device_programs: Vec::new(),
                 architecture: machine::Architecture::Arm64.into(),
                 interrupt_controllers: vec![
                     machine::InterruptController::GicV3.into(),

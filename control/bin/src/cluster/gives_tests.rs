@@ -6,7 +6,7 @@ use super::gives_said;
 fn member(kind: learner::Kind, architecture: Architecture, said: Vec<i32>) -> Member {
     Member {
         node: Some(Learner { kind: Some(kind) }),
-        has: Some(Has {
+        has: Some(Has { device_programs: Vec::new(),
             architecture: architecture as i32,
             interrupt_controllers: said,
         }),

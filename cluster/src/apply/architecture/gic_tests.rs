@@ -15,7 +15,7 @@ fn arm_worker(state: &mut State, name: &str, controllers: &[i32]) {
         state,
         change(Change::HasSaid(proto::HasSaid {
             node: String::from(name),
-            has: Some(Has {
+            has: Some(Has { device_programs: Vec::new(),
                 architecture: ARM,
                 interrupt_controllers: controllers.to_vec(),
             }),
@@ -89,7 +89,7 @@ fn a_worker_covers_a_controller_it_gives_and_one_that_gives_both_covers_either()
         architecture: ARM,
         interrupt_controller: controller,
     };
-    let gives = |controllers: Vec<i32>| Has {
+    let gives = |controllers: Vec<i32>| Has { device_programs: Vec::new(),
         architecture: ARM,
         interrupt_controllers: controllers,
     };
@@ -122,7 +122,7 @@ fn a_worker_covers_a_controller_it_gives_and_one_that_gives_both_covers_either()
             )),
         }]
     );
-    let x86 = Has {
+    let x86 = Has { device_programs: Vec::new(),
         architecture: X86,
         interrupt_controllers: Vec::new(),
     };

@@ -111,7 +111,7 @@ fn start(
 const MIB: u64 = 1 << 20;
 
 fn machine(rest: Vec<Block>) -> Machine {
-    Machine {
+    Machine { served: Vec::new(),
         id: MachineId::from("virtax-perf"),
         cpus: 1,
         memory: Bytes(256 * MIB),
@@ -146,7 +146,7 @@ async fn perf_vmm() {
     std::fs::copy(wanted("VIRTAX_TRY_ROOT"), &boot_file).expect("the root is copied");
     let data = directory.path().join("data.img");
     std::fs::write(&data, vec![7u8; 64 << 20]).expect("the data disk");
-    let fittings = Fittings {
+    let fittings = Fittings { servers: Default::default(),
         interrupt_controller: fitting::InterruptController::GicV3,
         seen: None,
         boot: fitting::Boot::Kernel {

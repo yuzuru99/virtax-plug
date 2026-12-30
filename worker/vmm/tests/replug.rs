@@ -157,7 +157,7 @@ async fn a_machine_booted_by_kernel_keeps_its_net_when_carried_on_and_nets_plug_
     std::fs::copy(wanted("VIRTAX_TRY_ROOT"), &disk).unwrap();
     let size = 512 << 20;
     let boot = BlockName::from("boot");
-    let mut machine = Machine {
+    let mut machine = Machine { served: Vec::new(),
         id: MachineId::from("virtax-inside-replug"),
         cpus: 2,
         memory: Bytes(size),
@@ -178,7 +178,7 @@ async fn a_machine_booted_by_kernel_keeps_its_net_when_carried_on_and_nets_plug_
         },
         nets: vec![net("eth0", "10.64.0.3")],
     };
-    let fittings = Fittings {
+    let fittings = Fittings { servers: Default::default(),
         interrupt_controller: fitting::InterruptController::GicV3,
         seen: None,
         boot: fitting::Boot::Kernel {

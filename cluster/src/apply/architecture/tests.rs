@@ -40,7 +40,7 @@ fn has(state: &mut State, node: &str, architecture: i32) -> Outcome {
         state,
         change(Change::HasSaid(proto::HasSaid {
             node: String::from(node),
-            has: Some(Has {
+            has: Some(Has { device_programs: Vec::new(),
                 architecture,
                 interrupt_controllers: Vec::new(),
             }),
@@ -183,7 +183,7 @@ fn why(outcome: &Outcome) -> (String, model::NoRoom) {
 
 #[test]
 fn a_worker_covers_a_machine_of_its_own_architecture_alone() {
-    let x86 = Has {
+    let x86 = Has { device_programs: Vec::new(),
         architecture: X86,
         interrupt_controllers: Vec::new(),
     };
@@ -243,7 +243,7 @@ fn a_machine_of_arm64_goes_only_on_a_worker_of_arm64_and_says_why_when_none_can_
     assert_eq!(
         detail.lacks,
         covers(
-            &Has {
+            &Has { device_programs: Vec::new(),
                 architecture: X86,
                 interrupt_controllers: Vec::new()
             },

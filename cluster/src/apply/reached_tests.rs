@@ -84,7 +84,7 @@ fn running(rules: u32) -> State {
                 at: String::from(at),
                 kind: proto::NodeKind::Worker as i32,
                 applies: Some(proto::Applies { from: 1, to: rules }),
-                has: Some(model::Has {
+                has: Some(model::Has { device_programs: Vec::new(),
                     architecture: model::Architecture::X8664 as i32,
                     interrupt_controllers: Vec::new(),
                 }),

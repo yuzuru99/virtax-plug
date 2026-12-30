@@ -121,7 +121,7 @@ fn machine(cpus: u32, memory: u64, seed: bool, address: Option<&str>) -> Machine
         name: BlockName::from(name),
         volume: VolumeName::from(name),
     };
-    Machine {
+    Machine { served: Vec::new(),
         id: MachineId::from("virtax-inside-firmware"),
         cpus,
         memory: Bytes(memory),
@@ -198,7 +198,7 @@ async fn a_machine_boots_by_firmware_and_carries_on_from_its_state() {
     if let Some(seed) = &seed {
         files.insert(BlockName::from("seed"), HostFile::from(seed.clone()));
     }
-    let fittings = Fittings {
+    let fittings = Fittings { servers: Default::default(),
         interrupt_controller: fitting::InterruptController::GicV3,
         seen: None,
         boot: fitting::Boot::Firmware {
@@ -349,7 +349,7 @@ async fn an_efi_machine_s_clocks_run_on_through_a_pause() {
     if let Some(seed) = &seed {
         files.insert(BlockName::from("seed"), HostFile::from(seed.clone()));
     }
-    let fittings = Fittings {
+    let fittings = Fittings { servers: Default::default(),
         interrupt_controller: fitting::InterruptController::GicV3,
         seen: None,
         boot: fitting::Boot::Firmware {

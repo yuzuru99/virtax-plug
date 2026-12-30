@@ -21,7 +21,7 @@ fn machine(volume: &str) -> crate::state::Machine {
     crate::state::Machine {
         interrupt_controller: crate::state::InterruptController::GicV3,
         most: None,
-        shape: crate::state::Shape {
+        shape: crate::state::Shape { served: Vec::new(),
             cpus: 1,
             memory: 1 << 20,
             boot: "root".into(),

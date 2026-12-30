@@ -44,7 +44,7 @@ impl Idle {
             link: Link::open(link_at, local.clone()),
             memory: Arc::new(FakeMemory::default()),
             processes: Arc::new(FakeProcesses::default()),
-            paths: Paths {
+            paths: Paths { devices: Default::default(),
                 vmm: "virtax-vmm".into(),
                 vmms: directory.path().join("vmm"),
                 blocks: directory.path().join("blocks.sock"),

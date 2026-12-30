@@ -212,7 +212,7 @@ async fn boots_a_machine_and_follows_what_it_does() {
     }
     let busy = vmm
         .take(TakeRequest {
-            machine: Some(machine::Machine {
+            machine: Some(machine::Machine { served: Vec::new(),
                 id: "virtax-try".into(),
                 cpus,
                 memory,
@@ -233,7 +233,7 @@ async fn boots_a_machine_and_follows_what_it_does() {
                     })
                     .collect(),
             }),
-            fittings: Some(Fittings {
+            fittings: Some(Fittings { servers: Default::default(),
                 interrupt_controller: virtax_vmm::proto::saved::InterruptController::GicV3.into(),
                 seen: None,
                 boot: Some(fittings::Boot::Kernel(KernelBoot {

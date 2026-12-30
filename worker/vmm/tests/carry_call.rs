@@ -99,7 +99,7 @@ async fn the_first_connection_after_carrying_on_is_answered_at_once() {
     std::fs::copy(wanted("VIRTAX_TRY_ROOT"), &disk).unwrap();
     let size = 512 << 20;
     let boot = BlockName::from("boot");
-    let machine = Machine {
+    let machine = Machine { served: Vec::new(),
         id: MachineId::from("virtax-inside-carry-call"),
         cpus: 1,
         memory: Bytes(size),
@@ -120,7 +120,7 @@ async fn the_first_connection_after_carrying_on_is_answered_at_once() {
         },
         nets: Vec::new(),
     };
-    let fittings = Fittings {
+    let fittings = Fittings { servers: Default::default(),
         interrupt_controller: fitting::InterruptController::GicV3,
         seen: None,
         boot: fitting::Boot::Kernel {

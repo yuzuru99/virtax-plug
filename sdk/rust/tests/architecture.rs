@@ -164,7 +164,7 @@ async fn a_disk_says_its_architecture_only_when_the_cluster_does() {
 #[tokio::test]
 async fn a_node_says_its_architecture_and_the_totals_say_each_one() {
     let (fake, client) = Fake::start().await;
-    let arm = model::Has {
+    let arm = model::Has { device_programs: Vec::new(),
         architecture: model::Architecture::Arm64 as i32,
         interrupt_controllers: Vec::new(),
     };
@@ -312,7 +312,7 @@ async fn an_architecture_is_written_in_json_by_the_spec_s_names() {
 #[tokio::test]
 async fn an_architecture_this_build_does_not_know_is_none_it_names() {
     let (fake, client) = Fake::start().await;
-    let newer = model::Has {
+    let newer = model::Has { device_programs: Vec::new(),
         architecture: 7,
         interrupt_controllers: Vec::new(),
     };
@@ -404,7 +404,7 @@ async fn an_arm64_machine_says_its_interrupt_controller_and_a_worker_what_it_giv
         "Cluster.Nodes",
         &c::NodesAnswer {
             members: vec![cluster::Member {
-                has: Some(model::Has {
+                has: Some(model::Has { device_programs: Vec::new(),
                     architecture: model::Architecture::Arm64 as i32,
                     interrupt_controllers: vec![
                         model::InterruptController::GicV3 as i32,

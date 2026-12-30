@@ -45,7 +45,7 @@ impl Destination {
             &local,
             Want::Create {
                 machine: "m".into(),
-                shape: Shape {
+                shape: Shape { served: Vec::new(),
                     cpus: 1,
                     memory: 64 * MIB,
                     boot: "root".into(),
@@ -131,7 +131,7 @@ impl Destination {
             link: Link::open(link_at, local.clone()),
             memory: Arc::new(memory.clone()),
             processes: processes.clone(),
-            paths: Paths {
+            paths: Paths { devices: Default::default(),
                 vmm: "virtax-vmm".into(),
                 vmms: directory.path().join("vmm"),
                 blocks: directory.path().join("blocks.sock"),

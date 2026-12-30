@@ -67,6 +67,7 @@ fn names(placed: &Placed) -> Vec<String> {
         .filter_map(|device| match &device.kind {
             Some(device::Kind::Block(block)) => Some(block.name.clone()),
             Some(device::Kind::Net(net)) => Some(net.name.clone()),
+            Some(device::Kind::Served(served)) => Some(served.name.clone()),
             None => None,
         })
         .collect()

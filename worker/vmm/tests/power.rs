@@ -75,7 +75,7 @@ async fn a_machine_by_firmware_stopped_gently_powers_itself_off_and_its_vmm_then
     let memory =
         optional("VIRTAX_TRY_MEMORY_MIB").map_or(2048, |mib| mib.parse::<u64>().unwrap()) << 20;
     vmm.take(TakeRequest {
-        machine: Some(machine::Machine {
+        machine: Some(machine::Machine { served: Vec::new(),
             id: "virtax-try-power".into(),
             cpus: 2,
             memory,
@@ -90,7 +90,7 @@ async fn a_machine_by_firmware_stopped_gently_powers_itself_off_and_its_vmm_then
             }),
             nets: Vec::new(),
         }),
-        fittings: Some(Fittings {
+        fittings: Some(Fittings { servers: Default::default(),
             interrupt_controller: virtax_vmm::proto::saved::InterruptController::GicV3.into(),
             seen: None,
             boot: Some(fittings::Boot::Firmware(FirmwareBoot {

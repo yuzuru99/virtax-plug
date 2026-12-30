@@ -247,7 +247,7 @@ async fn a_running_machine_grows_and_shrinks_and_carries_on_at_its_size() {
     let disk = directory.path().join("boot.ext4");
     std::fs::copy(wanted("VIRTAX_TRY_ROOT"), &disk).unwrap();
     let boot = BlockName::from("boot");
-    let mut machine = Machine {
+    let mut machine = Machine { served: Vec::new(),
         id: MachineId::from("virtax-inside-resize"),
         cpus: 1,
         memory: Bytes(GIB),
@@ -268,7 +268,7 @@ async fn a_running_machine_grows_and_shrinks_and_carries_on_at_its_size() {
         },
         nets: Vec::new(),
     };
-    let fittings = Fittings {
+    let fittings = Fittings { servers: Default::default(),
         interrupt_controller: fitting::InterruptController::GicV3,
         seen: None,
         boot: fitting::Boot::Kernel {
@@ -407,7 +407,7 @@ async fn a_shrink_its_guest_cannot_follow_takes_nothing_after_the_answer_nor_onc
     let disk = directory.path().join("boot.ext4");
     std::fs::copy(wanted("VIRTAX_TRY_ROOT"), &disk).unwrap();
     let boot = BlockName::from("boot");
-    let machine = Machine {
+    let machine = Machine { served: Vec::new(),
         id: MachineId::from("virtax-inside-kept"),
         cpus: 1,
         memory: Bytes(512 * mib),
@@ -428,7 +428,7 @@ async fn a_shrink_its_guest_cannot_follow_takes_nothing_after_the_answer_nor_onc
         },
         nets: Vec::new(),
     };
-    let fittings = Fittings {
+    let fittings = Fittings { servers: Default::default(),
         interrupt_controller: fitting::InterruptController::GicV3,
         seen: None,
         boot: fitting::Boot::Kernel {
@@ -574,7 +574,7 @@ async fn a_machine_carried_on_with_a_plugged_disk_still_grows() {
     let late = directory.path().join("late.img");
     std::fs::write(&late, vec![7u8; 1 << 20]).unwrap();
     let boot = BlockName::from("boot");
-    let mut machine = Machine {
+    let mut machine = Machine { served: Vec::new(),
         id: MachineId::from("virtax-inside-resize-plugged"),
         cpus: 1,
         memory: Bytes(GIB),
@@ -595,7 +595,7 @@ async fn a_machine_carried_on_with_a_plugged_disk_still_grows() {
         },
         nets: Vec::new(),
     };
-    let mut fittings = Fittings {
+    let mut fittings = Fittings { servers: Default::default(),
         seen: None,
         boot: fitting::Boot::Kernel {
             kernel: wanted("VIRTAX_TRY_KERNEL").into(),
@@ -694,7 +694,7 @@ async fn a_machine_with_no_memory_it_can_give_back_keeps_all_of_a_shrink() {
     let disk = directory.path().join("boot.ext4");
     std::fs::copy(wanted("VIRTAX_TRY_ROOT"), &disk).unwrap();
     let boot = BlockName::from("boot");
-    let machine = Machine {
+    let machine = Machine { served: Vec::new(),
         id: MachineId::from("virtax-no-room"),
         cpus: 1,
         memory: Bytes(512 * mib),
@@ -715,7 +715,7 @@ async fn a_machine_with_no_memory_it_can_give_back_keeps_all_of_a_shrink() {
         },
         nets: Vec::new(),
     };
-    let fittings = Fittings {
+    let fittings = Fittings { servers: Default::default(),
         interrupt_controller: fitting::InterruptController::GicV3,
         seen: None,
         boot: fitting::Boot::Kernel {

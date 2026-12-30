@@ -1031,7 +1031,7 @@ mod moving_tests {
         let mut machine = Machine {
             interrupt_controller: crate::state::InterruptController::GicV3,
             most: None,
-            shape: crate::state::Shape {
+            shape: crate::state::Shape { served: Vec::new(),
                 cpus: 2,
                 memory: 1 << 30,
                 boot: "root".into(),

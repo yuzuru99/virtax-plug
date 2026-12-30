@@ -157,7 +157,7 @@ impl Try {
         std::fs::copy(wanted("VIRTAX_TRY_ROOT"), &disk).expect("the root is copied");
         let size = 512 << 20;
         let boot = BlockName::from("boot");
-        let machine = Machine {
+        let machine = Machine { served: Vec::new(),
             id: MachineId::from("virtax-try-comeback"),
             cpus: 2,
             memory: Bytes(size),
@@ -178,7 +178,7 @@ impl Try {
             },
             nets: Vec::new(),
         };
-        let fittings = Fittings {
+        let fittings = Fittings { servers: Default::default(),
             interrupt_controller: fitting::InterruptController::GicV3,
             boot: fitting::Boot::Kernel {
                 kernel: wanted("VIRTAX_TRY_KERNEL").into(),

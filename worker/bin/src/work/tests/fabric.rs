@@ -296,7 +296,7 @@ impl Bed {
             &local,
             Want::Create {
                 machine: "m".into(),
-                shape: Shape {
+                shape: Shape { served: Vec::new(),
                     cpus: 1,
                     memory: 64 * MIB,
                     boot: "root".into(),
@@ -392,7 +392,7 @@ impl Bed {
             link: Link::open(self.directory.path().join("link.sock"), self.local.clone()),
             memory: Arc::new(FakeMemory::default()),
             processes: self.processes.clone(),
-            paths: Paths {
+            paths: Paths { devices: Default::default(),
                 vmm: "virtax-vmm".into(),
                 vmms: self.directory.path().join("vmm"),
                 blocks: self.directory.path().join("blocks.sock"),

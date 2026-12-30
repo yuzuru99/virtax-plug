@@ -126,7 +126,7 @@ async fn a_machine_gives_back_the_memory_it_frees() {
     std::fs::copy(wanted("VIRTAX_TRY_ROOT"), &disk).unwrap();
     let size = 2 * GIB;
     let boot = BlockName::from("boot");
-    let machine = Machine {
+    let machine = Machine { served: Vec::new(),
         id: MachineId::from("virtax-inside-balloon"),
         cpus: 1,
         memory: Bytes(size),
@@ -147,7 +147,7 @@ async fn a_machine_gives_back_the_memory_it_frees() {
         },
         nets: Vec::new(),
     };
-    let fittings = Fittings {
+    let fittings = Fittings { servers: Default::default(),
         interrupt_controller: fitting::InterruptController::GicV3,
         seen: None,
         boot: fitting::Boot::Kernel {

@@ -70,7 +70,7 @@ async fn coming_networked(
         &local,
         Want::Create {
             machine: "m".into(),
-            shape: Shape {
+            shape: Shape { served: Vec::new(),
                 cpus: 1,
                 memory: 64 * MIB,
                 boot: "root".into(),
@@ -147,7 +147,7 @@ async fn coming_networked(
         link: Link::open(directory.path().join("link.sock"), local.clone()),
         memory: Arc::new(memory.clone()),
         processes: processes.clone(),
-        paths: Paths {
+        paths: Paths { devices: Default::default(),
             vmm: "virtax-vmm".into(),
             vmms: directory.path().join("vmm"),
             blocks: directory.path().join("blocks.sock"),
@@ -621,7 +621,7 @@ async fn a_machine_whose_last_came_before_this_worker_started_again_is_never_sta
         link: Link::open(directory.join("link.sock"), coming.local.clone()),
         memory: Arc::new(coming.memory.clone()),
         processes: coming.processes.clone(),
-        paths: Paths {
+        paths: Paths { devices: Default::default(),
             vmm: "virtax-vmm".into(),
             vmms: directory.join("vmm"),
             blocks: directory.join("blocks.sock"),
@@ -706,7 +706,7 @@ async fn a_worker_that_started_again_after_a_machines_last_came_never_says_it_ru
         link: Link::open(directory.join("link.sock"), coming.local.clone()),
         memory: Arc::new(coming.memory.clone()),
         processes: coming.processes.clone(),
-        paths: Paths {
+        paths: Paths { devices: Default::default(),
             vmm: "virtax-vmm".into(),
             vmms: directory.join("vmm"),
             blocks: directory.join("blocks.sock"),
@@ -860,7 +860,7 @@ async fn a_worker_that_lost_a_machines_last_runs_it_once_it_is_sent_again() {
         link: Link::open(directory.join("link-again.sock"), coming.local.clone()),
         memory: Arc::new(coming.memory.clone()),
         processes: coming.processes.clone(),
-        paths: Paths {
+        paths: Paths { devices: Default::default(),
             vmm: "virtax-vmm".into(),
             vmms: directory.join("vmm"),
             blocks: directory.join("blocks.sock"),
@@ -1096,7 +1096,7 @@ async fn restart_as(coming: &mut Coming, lost: bool) -> Restarted {
         link: Link::open(directory.join("link-again.sock"), coming.local.clone()),
         memory: Arc::new(coming.memory.clone()),
         processes: coming.processes.clone(),
-        paths: Paths {
+        paths: Paths { devices: Default::default(),
             vmm: "virtax-vmm".into(),
             vmms: directory.join("vmm"),
             blocks: directory.join("blocks.sock"),

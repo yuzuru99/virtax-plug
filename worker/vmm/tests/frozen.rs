@@ -202,7 +202,7 @@ fn take(
         command_line.push_str(&format!(" virtax_address={address}"));
     }
     TakeRequest {
-        machine: Some(machine::Machine {
+        machine: Some(machine::Machine { served: Vec::new(),
             id: "virtax-try".into(),
             cpus,
             memory,
@@ -223,7 +223,7 @@ fn take(
                 })
                 .collect(),
         }),
-        fittings: Some(Fittings {
+        fittings: Some(Fittings { servers: Default::default(),
             interrupt_controller: virtax_vmm::proto::saved::InterruptController::GicV3.into(),
             seen: None,
             boot: Some(fittings::Boot::Kernel(KernelBoot {

@@ -83,7 +83,7 @@ async fn a_command_that_exits_3_is_told_and_its_machine_goes_off_once_the_end_is
     });
     let memory = 1u64 << 30;
     vmm.take(TakeRequest {
-        machine: Some(machine::Machine {
+        machine: Some(machine::Machine { served: Vec::new(),
             id: "virtax-ended".into(),
             cpus: 1,
             memory,
@@ -98,7 +98,7 @@ async fn a_command_that_exits_3_is_told_and_its_machine_goes_off_once_the_end_is
             }),
             nets: Vec::new(),
         }),
-        fittings: Some(Fittings {
+        fittings: Some(Fittings { servers: Default::default(),
             interrupt_controller: virtax_vmm::proto::saved::InterruptController::GicV3.into(),
             seen: None,
             boot: Some(fittings::Boot::Kernel(KernelBoot {

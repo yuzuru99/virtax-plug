@@ -27,7 +27,7 @@ async fn the_state_of_a_machine_handed_over_here_is_brought_before_the_move_is_a
         &local,
         Want::Create {
             machine: "m".into(),
-            shape: Shape {
+            shape: Shape { served: Vec::new(),
                 cpus: 1,
                 memory: 64 * MIB,
                 boot: "root".into(),
@@ -84,7 +84,7 @@ async fn the_state_of_a_machine_handed_over_here_is_brought_before_the_move_is_a
         link: Link::open(directory.path().join("link.sock"), local.clone()),
         memory: Arc::new(FakeMemory::default()),
         processes: processes.clone(),
-        paths: Paths {
+        paths: Paths { devices: Default::default(),
             vmm: "virtax-vmm".into(),
             vmms: directory.path().join("vmm"),
             blocks: directory.path().join("blocks.sock"),

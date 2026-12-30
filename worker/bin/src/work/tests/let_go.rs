@@ -51,7 +51,7 @@ impl Alone {
             link: Link::open(link_at, local.clone()),
             memory: Arc::new(memory.clone()),
             processes: Arc::new(FakeProcesses::default()),
-            paths: Paths {
+            paths: Paths { devices: Default::default(),
                 vmm: "virtax-vmm".into(),
                 vmms: directory.path().join("vmm"),
                 blocks: directory.path().join("blocks.sock"),
@@ -92,7 +92,7 @@ impl Alone {
                     Machine {
                         interrupt_controller: crate::state::InterruptController::GicV3,
                         most: None,
-                        shape: Shape {
+                        shape: Shape { served: Vec::new(),
                             cpus: 1,
                             memory: 64 * MIB,
                             boot: "root".into(),

@@ -33,7 +33,7 @@ async fn wanted_with_gone(bench: &Bench, machine: &str, address: &str) {
         &bench.local,
         Want::Create {
             machine: machine.into(),
-            shape: Shape {
+            shape: Shape { served: Vec::new(),
                 cpus: 1,
                 memory: 64 * MIB,
                 boot: "root".into(),
