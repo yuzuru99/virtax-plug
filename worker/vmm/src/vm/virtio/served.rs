@@ -15,7 +15,6 @@ use std::io::{Read, Write};
 use std::net::Shutdown;
 use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
 use std::os::unix::net::UnixStream;
-use std::os::unix::process::CommandExt;
 use std::process::{Child, Command};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
@@ -242,7 +241,10 @@ fn run(server: &Server, machine: &str) -> anyhow::Result<(UnixStream, Program)> 
         "the command of the device program {} says where its session is by one of {{fd}} and {{socket}}",
         server.by
     );
-    const SESSION: i32 = 3;
+    // The session is the program's standard input: put there, it needs no code
+    // of ours between a fork and its exec, so the vmm is never forked, and none
+    // of its memory is taken from its machine's sight for it.
+    const SESSION: i32 = 0;
     let socket = by_socket.then(|| {
         std::env::temp_dir().join(format!(
             "virtax-device-{}-{}.sock",
@@ -261,27 +263,12 @@ fn run(server: &Server, machine: &str) -> anyhow::Result<(UnixStream, Program)> 
             None => argument,
         }
     }));
-    command.stdin(std::process::Stdio::null());
     let ours = if by_fd {
         let (ours, theirs) = UnixStream::pair()?;
-        let theirs = OwnedFd::from(theirs);
-        // SAFETY: only dup2 and fcntl, both async-signal-safe, run between the fork and the exec.
-        unsafe {
-            command.pre_exec(move || {
-                let from = theirs.as_raw_fd();
-                let done = if from == SESSION {
-                    libc::fcntl(from, libc::F_SETFD, 0)
-                } else {
-                    libc::dup2(from, SESSION)
-                };
-                match done {
-                    -1 => Err(std::io::Error::last_os_error()),
-                    _ => Ok(()),
-                }
-            });
-        }
+        command.stdin(OwnedFd::from(theirs));
         Some(ours)
     } else {
+        command.stdin(std::process::Stdio::null());
         None
     };
     let child = command

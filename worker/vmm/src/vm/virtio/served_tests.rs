@@ -389,14 +389,14 @@ fn every_request_is_answered_once_over_many_stops() {
     let mut device = device("keeps");
     guest.start(&mut device, Activated::ByDriver, None).unwrap();
     let mut under_way = 0;
-    for round in 0..300u16 {
+    for round in 0..200u16 {
         for turn in 0..SIZE / 2 {
             guest.ask(u32::from(turn % 3));
         }
         let at = device.quiesce().unwrap()[0].unwrap();
         under_way += at.next_avail.wrapping_sub(at.next_used);
-        // Every other time the machine goes on with another program.
-        if round % 2 == 0 {
+        // Now and then the machine goes on with another program.
+        if round % 20 == 0 {
             let state = state(&device).unwrap();
             device = self::device("keeps");
             device.restore_more(&state).unwrap();

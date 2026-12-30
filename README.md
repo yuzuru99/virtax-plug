@@ -15,11 +15,12 @@ The first thing built on it is `powercut`: **one fsync, every power failure.** I
 
 | Program, as it comes | What was found |
 |---|---|
-| A journal that is wrong on purpose | broken in 31 of the 64 ways its flush can end; with one more fsync, in 0 |
-| **SQLite** (`synchronous=FULL`, its default) | it says a transaction is committed, and after a power cut it can be gone. `synchronous=EXTRA`: 0 of 29 |
-| **git** (its defaults) | seconds after `git commit`, a power cut leaves `fatal: bad object HEAD` |
+| A journal that is wrong on purpose | damaged in 31 of the 64 ways its flush can end; with one more fsync, in none |
+| **SQLite** (its defaults) | it says a transaction is committed, and after a power cut it can be gone. With `synchronous=EXTRA`, never |
+| **git** (its defaults) | seconds after `git commit`, a power cut can leave `fatal: bad object HEAD` |
+| **LevelDB**, **LMDB**, **Redis** with their logs flushed | nothing: they keep every promise, also when a flush fails |
 
-Neither is news to its authors: SQLite's documentation says so of `FULL`, and git's list has had it for years. Nobody told `powercut`. It ran `git commit`.
+What it found in the two is known. SQLite's documentation [offers `EXTRA`](https://www.sqlite.org/pragma.html#pragma_synchronous) for a commit that is closely followed by a power loss, and git's mailing list has talked of its empty objects for years. Nobody told `powercut`: it ran `git commit`, and cut the power.
 
 ## A device
 
@@ -58,6 +59,8 @@ fn main() -> anyhow::Result<()> {
 ```
 
 A `Ticket` is a request that is not answered. It is a number, so a device can keep it as long as it likes and put it in its state, and it names the same request in every fork. A device's clock (`machine.now()`) stops while its machine is held or stored: a request that has two seconds left when the machine hibernates has two seconds left when it wakes.
+
+A capture does not wait for a request. With one under way that takes ten seconds, a machine was held for 3.1 ms at the median and 7.0 ms at worst, over 25 captures.
 
 A worker lists the programs it has, one file each. `/etc/virtax/devices/fickle.toml`:
 
@@ -100,17 +103,45 @@ flush 1  6 writes not certain (24 KiB), the machine held for 6.5 ms
 
 That journal writes five records and a mark, then flushes once. The mark can land without the records in exactly 31 ways, and 31 were found.
 
-@@TABEL@@
+Every scenario, on ext4 and Debian 13, with at most 64 power cuts at one flush. *Lost* is a disk that is sound, without something the program had said was done.
+
+| Scenario | Flushes | Power cuts | Damaged | Lost | Failed flushes | Damaged or lost after |
+|---|---:|---:|---:|---:|---:|---:|
+| journal, one fsync | 1 | 65 | **31** | 0 | | |
+| journal, two | 2 | 35 | 0 | 0 | | |
+| a file saved: written over | 3 | 90 | 0 | **73** | | |
+| … written beside it and renamed | 3 | 138 | 0 | **73** | | |
+| … with an fsync before the rename | 5 | 77 | 0 | **69** | | |
+| … and one of the directory after | 5 | 78 | 0 | 0 | | |
+| SQLite, `DELETE` and `FULL`: its defaults | 8 | 21 | 0 | **6** | 16 | **7** |
+| SQLite, `DELETE` and `EXTRA` | 13 | 33 | 0 | 0 | 26 | 0 |
+| SQLite, `WAL` and `FULL` | 12 | 31 | 0 | 0 | 24 | 0 |
+| SQLite, `WAL` and `NORMAL` | 10 | 29 | 0 | 0 | 20 | **6** |
+| git, its defaults, and 8 s after | 3 | 114 | **17** | **97** | 6 | **6** |
+| git, `core.fsync=all`, and 8 s after | 15 | 109 | 0 | **67** | 30 | **3** |
+| LevelDB, `sync` | 15 | 45 | 0 | 0 | 30 | 0 |
+| LevelDB, without, and 8 s after | 11 | 93 | 0 | **71** | | |
+| LMDB, its defaults | 9 | 29 | 0 | 0 | 18 | 0 |
+| Redis, `appendfsync always` | 6 | 19 | 0 | 0 | 12 | 0 |
+
+A program that waits for its flushes comes out clean, whatever the disk does. That is as much a test of `powercut` as of them: it raises no false alarm. How often a loss is found says how many of the moments looked at were bad ones, not how likely it is.
 
 Point 4 is what a recording of the disk's writes cannot do. Tools that replay one can build the disks a crash leaves, but the program in them is dead. Here it is alive in every branch, with its memory, its open files and its flush.
 
-Both ways of looking are run against each other with `--how both`: @@BOTH@@.
+Both ways of looking are run against each other with `--how both`: 154 disks were looked at in both ways, and all 154 came out the same, to the word.
 
 ## Every request is answered once
 
 `ledger` is the test of the claim under all of this. A machine keeps 32 requests under way on a disk that answers each after a time of its own, so that they end out of order. It is captured at random moments and forked, and so are its forks, four deep. Every machine keeps account of what it wrote and what it read back, and every disk of what it was asked:
 
-@@LEDGER@@
+```console
+$ ledger --base DISK --forks 60 --seed 7
+108 machines of 48 families, up to 4 forks deep, in 213.8 s
+5738399 requests were made and answered; 1859 of them were under way in a capture, 32 at most in one
+0 wrong
+```
+
+A request that was lost would never end. One answered twice, or in the wrong machine, would show in the counts, in what was read back, or in the driver's own words in the kernel's log.
 
 ## How it works
 
@@ -120,7 +151,7 @@ Both ways of looking are run against each other with `--how both`: @@BOTH@@.
 
 **In the cluster.** A machine names its programs, so a worker reports which it has, and the cluster places a machine, starts it from a point, wakes it or moves it only where they are. When no worker has one, the refusal says which. As every change of what the cluster keeps, this waits for all of its nodes to know it: rules 15.
 
-**When a program ends** under a running machine, the machine is told that its device needs a reset, its driver starts it again, and a new program is there for it. The monitor and the machine go on.
+**When a program ends** under a running machine, the monitor and the machine go on. The device says that it needs a reset, as virtio has it, the worker says so of the machine, and a new program is there for the next driver that starts it: Linux's own does at the machine's next start.
 
 **When a machine restarts itself**, its program stays: a reboot does not take a disk out. That is how a power cut and the start after it can be one test.
 
@@ -135,12 +166,12 @@ Both ways of looking are run against each other with `--how both`: @@BOTH@@.
 
 ## What is new
 
-Everything in the table above is new here, on top of Virtax 0.1.26: @@BARIS@@. Virtax had two kinds of device, block and net, both its own.
+Everything in the table above is new here, on top of Virtax 0.1.26: about 2,200 lines in the platform, 4,200 in `device/`, and 1,000 of tests. Virtax had two kinds of device, block and net, both its own.
 
 What others do, as far as we could find:
 
-- **QEMU** moves the state of a vhost-user device to one other host, and since early 2026 has patches to move a `vhost-user-blk`'s requests under way without draining them, by submitting them again there. Plug keeps what the device had done of a request, for any kind of device, and for as many forks as are started.
-- **Firecracker**'s documentation says that a machine with a vhost-user block device cannot be snapshotted.
+- **QEMU** moves the state of a vhost-user device to one other host, and [since February 2026](https://qemu.googlesource.com/qemu/+/3dfd711ea9eeda8a0b44f73a65e19f3c1f7d428d) the requests a `vhost-user-blk` has under way too, without draining them first. Plug has them in the device's own state, with what was done of each, for any kind of device, and for as many forks as are started.
+- **Firecracker** does [not snapshot](https://github.com/firecracker-microvm/firecracker/blob/main/docs/api_requests/block-vhost-user.md) a machine with a vhost-user device.
 - **Crash testers** such as ALICE, CrashMonkey and `dm-log-writes` record what a program writes and build the disks a crash could leave. `powercut` needs no recording and no model of the file system: it ends a real flush, and it can also let the program live on.
 
 ## Run it
@@ -174,11 +205,13 @@ cargo test -p virtax-device -p virtax-powercut
 sudo -E cargo test -p virtax-vmm --lib -- --ignored served     # needs /dev/kvm
 ```
 
-@@TES@@
+The second is eight tests of the monitor's side against a program that runs as a worker's would: a request under way in three forks, a device's clock over a hold, every request answered once over 200 stops, and programs that hang, say too much, or end.
+
+Virtax's own suite passes with the change: 291 tests of the monitor and 104 that need KVM, 1,247 of the cluster's library, and some 2,800 of the worker, storage, control plane, SDK and `vx`. One was not run: it needs `pebble`, which our server had not. The suite was worth having. One of its KVM tests failed beside ours and never alone, and showed that starting a device's program forked the monitor, which takes private memory out of the machine's sight. It is started without a fork now.
 
 ## What it does not do
 
-- A program's state is at most 32 MiB, and it is copied while the machine is held: @@STATE@@.
+- A program's state is at most 32 MiB, and it is copied while the machine is held: about 3.5 ms for each MiB (105 ms for 28 MiB).
 - A program not made with `virtax-device` finishes what it took before it gives its state, as vhost-user says it must. It forks, but not in the middle of a request.
 - A move between two servers with a request under way takes the same path as a fork, and has not been tried on two servers yet.
 - x86-64 only so far. Nothing in it is of one architecture, but it ran on no other.

@@ -160,7 +160,6 @@ pub fn argument(name: &str) -> Option<String> {
 fn session() -> anyhow::Result<UnixStream> {
     if let Some(fd) = argument("--fd") {
         let fd: i32 = fd.parse().context("--fd takes a descriptor's number")?;
-        anyhow::ensure!(fd > 2, "--fd takes a descriptor of the program's own");
         // SAFETY: the vmm opened this descriptor for this program, and nothing else here has it.
         let fd = unsafe { OwnedFd::from_raw_fd(fd) };
         return Ok(UnixStream::from(fd));
