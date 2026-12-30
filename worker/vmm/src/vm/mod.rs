@@ -587,8 +587,10 @@ fn served(
     served: &Served,
     server: &Server,
     machine: &str,
+    leaving: &Arc<virtio::vhost_user::Leaving>,
 ) -> anyhow::Result<(Label, Box<dyn Backend>)> {
-    let device = virtio::served::Served::new(server.clone(), machine).with_context(|| {
+    let device = virtio::served::Served::new(server.clone(), machine, leaving.clone())
+        .with_context(|| {
         format!(
             "cannot have the device {} from the program {}",
             served.name, served.by
@@ -1374,7 +1376,8 @@ impl Built {
             let server = fittings.servers.get(&device.name).with_context(|| {
                 format!("nothing is said to serve the device {}", device.name)
             })?;
-            let (label, device) = served(device, server, machine.id.as_str())?;
+            let (label, device) =
+                served(device, server, machine.id.as_str(), &maker.leaving)?;
             maker.add(label, device)?;
         }
         steps.mark("served");
@@ -2006,7 +2009,7 @@ impl Vm {
         server: &Server,
         machine: &str,
     ) -> anyhow::Result<()> {
-        let (label, device) = served(device, server, machine)?;
+        let (label, device) = served(device, server, machine, &self.maker.leaving)?;
         let slot = self.maker.add(label, device)?;
         self.hotplug.plugged(slot)?;
         Ok(())

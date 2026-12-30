@@ -52,9 +52,9 @@ const MOST_QUEUE_SIZE: u16 = 1024;
 const MOST_QUEUES: u16 = 64;
 /// The most of a device's configuration the vmm reads.
 const MOST_CONFIG: usize = 256;
-/// The most a program may say of itself: a state of the whole machine is one
-/// message of the vmm's, of 4 MiB at most.
-pub const MOST_STATE: usize = 2 << 20;
+/// The most a program may say of itself: a machine's state is one message,
+/// with room for a few such devices in it ([`crate::MOST_SAVED`]).
+pub const MOST_STATE: usize = 32 << 20;
 /// How long a program is given to be there, and to answer each thing asked.
 const PATIENCE: Duration = Duration::from_secs(5);
 /// How long a program is given to end once its machine is gone.
@@ -185,6 +185,9 @@ struct Link {
     session: UnixStream,
     closing: Arc<AtomicBool>,
     watching: bool,
+    /// Whom its threads tell: the machine it is in now, since a program that
+    /// stays while its machine restarts is watched by the same ones.
+    changes: Arc<Mutex<Option<Changes>>>,
     program: Program,
 }
 
@@ -403,6 +406,7 @@ impl Link {
             session,
             closing: Arc::new(AtomicBool::new(false)),
             watching: false,
+            changes: Arc::default(),
             program,
         })
     }
@@ -424,13 +428,14 @@ impl Link {
     }
 
     fn watch(&mut self, changes: &Changes) -> anyhow::Result<()> {
+        *lock(&self.changes) = Some(changes.clone());
         if !self.watching {
             self.watching = true;
             let (session, closing, name, broken) = (
                 self.session.try_clone()?,
                 self.closing.clone(),
                 self.name.clone(),
-                changes.clone(),
+                self.changes.clone(),
             );
             std::thread::Builder::new()
                 .name("virtax-device".into())
@@ -448,7 +453,7 @@ impl Link {
             self.shown.clone(),
             self.told.clone(),
             self.config,
-            changes.clone(),
+            self.changes.clone(),
             self.name.clone(),
         );
         std::thread::Builder::new()
@@ -466,7 +471,10 @@ impl Link {
                         match read(&mut frontend, config) {
                             Ok(bytes) => {
                                 *lock(&shown.0) = bytes;
-                                changes.raise();
+                                let told = lock(&changes).clone();
+                                if let Some(changes) = told {
+                                    changes.raise();
+                                }
                             }
                             Err(error) => {
                                 tracing::warn!(device = %name, error = format!("{error:#}"), "a device's new configuration is not read");
@@ -530,7 +538,12 @@ impl Drop for Link {
     }
 }
 
-fn hung_up(session: &UnixStream, closing: &AtomicBool, name: &str, changes: &Changes) {
+fn hung_up(
+    session: &UnixStream,
+    closing: &AtomicBool,
+    name: &str,
+    changes: &Mutex<Option<Changes>>,
+) {
     let mut polled = libc::pollfd {
         fd: session.as_raw_fd(),
         events: libc::POLLRDHUP,
@@ -546,7 +559,10 @@ fn hung_up(session: &UnixStream, closing: &AtomicBool, name: &str, changes: &Cha
     }
     if !closing.load(Ordering::Acquire) {
         tracing::error!(device = %name, "a device's program ended while its machine has it");
-        changes.broken();
+        let told = lock(changes).clone();
+        if let Some(changes) = told {
+            changes.broken();
+        }
     }
 }
 
@@ -643,6 +659,9 @@ struct Started {
 
 pub struct Served {
     server: Server,
+    /// Whether the machine goes for good: a program whose machine only
+    /// restarts stays.
+    leaving: Arc<vhost_user::Leaving>,
     machine: String,
     link: Option<Link>,
     started: Vec<Started>,
@@ -658,9 +677,22 @@ pub struct Served {
 
 impl Served {
     /// The device `server`'s program is in the machine `machine`: the
-    /// program runs from now until the device goes.
-    pub fn new(server: Server, machine: &str) -> anyhow::Result<Self> {
-        let link = Link::open(&server, machine)?;
+    /// program runs from now until the device goes. One that stayed while its
+    /// machine restarted is taken as it is.
+    pub fn new(
+        server: Server,
+        machine: &str,
+        leaving: Arc<vhost_user::Leaving>,
+    ) -> anyhow::Result<Self> {
+        let stayed = server
+            .stays
+            .take()
+            .and_then(|stayed| stayed.downcast::<Link>().ok())
+            .filter(|link| !link.gone());
+        let link = match stayed {
+            Some(link) => *link,
+            None => Link::open(&server, machine)?,
+        };
         Ok(Self {
             machine: machine.to_owned(),
             shown: link.shown.clone(),
@@ -668,6 +700,7 @@ impl Served {
             queues: link.queues,
             link: Some(link),
             server,
+            leaving,
             started: Vec::new(),
             kept: None,
             changes: None,
@@ -886,8 +919,16 @@ impl Backend for Served {
     }
 
     fn end(&mut self) -> Ending {
-        // Its machine is gone: nothing is asked of the program, which ends as
-        // its session does.
+        // A machine that goes for good asks nothing of the program, which ends
+        // as its session does. One that restarts itself resets its device, as
+        // the bus does, and the program waits for it.
+        if !self.leaving.is_gone() && self.link.is_some() {
+            let _ = self.reset();
+            if let Some(link) = self.link.take().filter(|link| !link.gone()) {
+                *lock(&link.changes) = None;
+                self.server.stays.keep(Box::new(link));
+            }
+        }
         self.started.clear();
         self.link = None;
         Ending::default()

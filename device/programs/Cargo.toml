@@ -1,6 +1,6 @@
 [package]
 name = "virtax-devices"
-description = "Device programs for Virtax machines: a disk that fails when it is told to, and a screen with a keyboard"
+description = "Device programs for Virtax machines: a disk whose every request can end in more than one way"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true

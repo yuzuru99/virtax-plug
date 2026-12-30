@@ -1,5 +1,6 @@
 use std::collections::BTreeMap;
 use std::path::PathBuf;
+use std::sync::{Arc, Mutex, PoisonError};
 
 use virtax_host_module::MemoryName;
 use virtax_machine::{
@@ -65,7 +66,43 @@ pub struct Server {
     pub queues: Option<u16>,
     pub queue_size: Option<u16>,
     pub stateless: bool,
+    /// Where the program waits while its machine restarts itself.
+    pub stays: Stays,
 }
+
+/// A device program between two runs of its machine: one that restarts itself
+/// finds its devices as a host's own are after a reboot, never switched off.
+/// The program is taken from here at the next start, or ends with this.
+#[derive(Clone, Default)]
+pub struct Stays(Arc<Mutex<Option<Box<dyn std::any::Any + Send>>>>);
+
+impl Stays {
+    pub fn keep(&self, program: Box<dyn std::any::Any + Send>) {
+        *self.0.lock().unwrap_or_else(PoisonError::into_inner) = Some(program);
+    }
+
+    pub fn take(&self) -> Option<Box<dyn std::any::Any + Send>> {
+        self.0
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .take()
+    }
+}
+
+impl std::fmt::Debug for Stays {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("Stays")
+    }
+}
+
+/// Two servers are the same whatever waits in either.
+impl PartialEq for Stays {
+    fn eq(&self, _: &Self) -> bool {
+        true
+    }
+}
+
+impl Eq for Stays {}
 
 impl TryFrom<proto::Server> for Server {
     type Error = Unreadable;
@@ -88,6 +125,7 @@ impl TryFrom<proto::Server> for Server {
             by: server.by.clone().into(),
             command: server.command,
             stateless: server.stateless,
+            stays: Stays::default(),
         })
     }
 }

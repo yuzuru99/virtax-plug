@@ -20,6 +20,11 @@ pub mod vm;
 
 pub use proto::*;
 
+/// The most a message with a machine's state in it holds: what the machine is
+/// takes some hundred KiB, and each of its served devices up to
+/// [`vm::virtio::served::MOST_STATE`].
+pub const MOST_SAVED: usize = 128 << 20;
+
 /// How long the vmm, once it stops serving, waits for its last telemetry to be flushed and closed.
 pub const CLOSING: std::time::Duration = std::time::Duration::from_secs(3);
 /// How long it then waits for its telemetry providers to shut down; skipped when the close did not end in time,

@@ -3028,7 +3028,8 @@ impl Cluster for Real {
             crate::proto::workers_client::WorkersClient::with_interceptor(
                 traced,
                 self.proof.carry(),
-            ),
+            )
+            .max_encoding_message_size(virtax_vmm::MOST_SAVED),
         )
     }
 

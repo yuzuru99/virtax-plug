@@ -42,6 +42,8 @@ pub fn orders(socket: &Path) -> Orders {
         virtax_vmm::proto::METHODS,
         orders_trace_mode,
     ))
+    .max_decoding_message_size(virtax_vmm::MOST_SAVED)
+    .max_encoding_message_size(virtax_vmm::MOST_SAVED)
 }
 
 pub fn spawn_telemetry_pump(
