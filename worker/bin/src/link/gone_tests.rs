@@ -74,7 +74,8 @@ fn a_point() -> crate::state::Point {
     crate::state::Point {
         of: MachineId::from("m"),
         kept: crate::state::Kept::ForCallers,
-        shape: crate::state::Shape { served: Vec::new(),
+        shape: crate::state::Shape {
+            served: Vec::new(),
             cpus: 1,
             memory: 64 << 20,
             boot: "root".into(),

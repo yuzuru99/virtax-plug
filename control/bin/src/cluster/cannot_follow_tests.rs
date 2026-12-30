@@ -20,7 +20,8 @@ fn a_node_refused_for_its_build_is_told_so_under_the_one_name_applying_its_join_
                 at: "10.0.0.9".to_owned(),
                 kind: NodeKind::Worker as i32,
                 applies: Some(applies),
-                has: Some(virtax_machine::proto::Has { device_programs: Vec::new(),
+                has: Some(virtax_machine::proto::Has {
+                    device_programs: Vec::new(),
                     architecture: virtax_machine::proto::Architecture::X8664 as i32,
                     interrupt_controllers: Vec::new(),
                 }),

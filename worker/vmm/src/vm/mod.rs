@@ -591,11 +591,11 @@ fn served(
 ) -> anyhow::Result<(Label, Box<dyn Backend>)> {
     let device = virtio::served::Served::new(server.clone(), machine, leaving.clone())
         .with_context(|| {
-        format!(
-            "cannot have the device {} from the program {}",
-            served.name, served.by
-        )
-    })?;
+            format!(
+                "cannot have the device {} from the program {}",
+                served.name, served.by
+            )
+        })?;
     Ok((
         Label {
             kind: saved::Kind::Served,
@@ -1373,11 +1373,11 @@ impl Built {
         // Last, so that the machine's own devices are in the slots they always
         // were.
         for device in &machine.served {
-            let server = fittings.servers.get(&device.name).with_context(|| {
-                format!("nothing is said to serve the device {}", device.name)
-            })?;
-            let (label, device) =
-                served(device, server, machine.id.as_str(), &maker.leaving)?;
+            let server = fittings
+                .servers
+                .get(&device.name)
+                .with_context(|| format!("nothing is said to serve the device {}", device.name))?;
+            let (label, device) = served(device, server, machine.id.as_str(), &maker.leaving)?;
             maker.add(label, device)?;
         }
         steps.mark("served");

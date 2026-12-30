@@ -6,7 +6,11 @@
 /// that find most (nothing and everything; all but one; each first part) and
 /// then others at random, the same each time.
 pub fn of(writes: usize, most: usize) -> Vec<String> {
-    if writes < 40 && 1usize.checked_shl(writes as u32).is_some_and(|all| all <= most) {
+    if writes < 40
+        && 1usize
+            .checked_shl(writes as u32)
+            .is_some_and(|all| all <= most)
+    {
         return match writes {
             0 => vec!["none".into()],
             _ => (0..1u64 << writes)
@@ -24,8 +28,16 @@ pub fn of(writes: usize, most: usize) -> Vec<String> {
     let mut ends = vec![mask(&|_| false), mask(&|_| true)];
     let room = most.saturating_sub(ends.len()) / 3;
     let step = writes.div_ceil(room.max(1)).max(1);
-    ends.extend((0..writes).step_by(step).map(|but| mask(&|index| index != but)));
-    ends.extend((1..writes).step_by(step).map(|first| mask(&|index| index < first)));
+    ends.extend(
+        (0..writes)
+            .step_by(step)
+            .map(|but| mask(&|index| index != but)),
+    );
+    ends.extend(
+        (1..writes)
+            .step_by(step)
+            .map(|first| mask(&|index| index < first)),
+    );
     ends.dedup();
     let left = most.saturating_sub(ends.len());
     ends.extend((1..=left).map(|seed| format!("seed {seed}")));
@@ -51,7 +63,10 @@ mod tests {
             let ends = of(writes, 64);
             assert!((50..=66).contains(&ends.len()), "{writes}: {}", ends.len());
             assert!(ends.iter().any(|end| !end.contains('1')), "nothing left");
-            assert!(ends.iter().any(|end| !end.contains("0b") || !end[2..].contains('0')));
+            assert!(
+                ends.iter()
+                    .any(|end| !end.contains("0b") || !end[2..].contains('0'))
+            );
         }
     }
 }

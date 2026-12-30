@@ -6,7 +6,8 @@ use virtax_vmm::vmm_client::VmmClient;
 use virtax_vmm::*;
 
 fn a_machine() -> machine::Machine {
-    machine::Machine { served: Vec::new(),
+    machine::Machine {
+        served: Vec::new(),
         id: "one".into(),
         cpus: 1,
         memory: 256 << 20,
@@ -30,7 +31,8 @@ fn a_machine() -> machine::Machine {
 }
 
 fn its_fittings() -> Fittings {
-    Fittings { servers: Default::default(),
+    Fittings {
+        servers: Default::default(),
         interrupt_controller: virtax_vmm::proto::saved::InterruptController::GicV3.into(),
         seen: None,
         boot: Some(fittings::Boot::Kernel(KernelBoot {

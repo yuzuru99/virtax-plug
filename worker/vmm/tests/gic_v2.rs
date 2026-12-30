@@ -214,7 +214,8 @@ fn machine(memory: u64, address: Option<&str>) -> Machine {
         name: BlockName::from("root"),
         volume: VolumeName::from(VOLUME),
     };
-    Machine { served: Vec::new(),
+    Machine {
+        served: Vec::new(),
         id: MachineId::from("virtax-try-gic-v2"),
         cpus: 1,
         memory: Bytes(memory),
@@ -307,7 +308,8 @@ async fn a_machine_with_a_gic_v2_boots_carries_on_and_resizes() {
     if let Some((_, address)) = &network {
         command_line.push_str(&format!(" virtax_address={address}"));
     }
-    let fittings = Fittings { servers: Default::default(),
+    let fittings = Fittings {
+        servers: Default::default(),
         interrupt_controller: fitting::InterruptController::GicV2,
         seen: None,
         boot: fitting::Boot::Kernel {

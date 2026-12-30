@@ -187,11 +187,7 @@ impl Machine {
             return;
         };
         let written = u32::try_from(written).unwrap_or(u32::MAX);
-        if ring
-            .queue
-            .add_used(memory, ticket.head(), written)
-            .is_ok()
-        {
+        if ring.queue.add_used(memory, ticket.head(), written).is_ok() {
             ring.answered = true;
         }
     }
@@ -329,10 +325,7 @@ fn over(
         if piece == 0 {
             break;
         }
-        if !each(
-            GuestAddress(part.at + offset as u64),
-            done..done + piece,
-        ) {
+        if !each(GuestAddress(part.at + offset as u64), done..done + piece) {
             break;
         }
         done += piece;

@@ -22,6 +22,7 @@ use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
 use anyhow::Context;
+use vhost::VhostBackend;
 use vhost::vhost_user::message::{
     VhostTransferStateDirection, VhostTransferStatePhase, VhostUserConfigFlags,
 };
@@ -29,7 +30,6 @@ use vhost::vhost_user::{
     Error as Broken, Frontend, FrontendReqHandler, HandlerResult, VhostUserFrontend,
     VhostUserFrontendReqHandler, VhostUserProtocolFeatures, VhostUserVirtioFeatures,
 };
-use vhost::VhostBackend;
 use virtio_queue::QueueT;
 use vm_memory::{Bytes, GuestAddress, GuestMemoryMmap};
 
@@ -948,10 +948,7 @@ impl Backend for Served {
     }
 
     fn save_more(&self, device: &mut saved::Device) -> anyhow::Result<()> {
-        let running = device
-            .transport
-            .as_ref()
-            .is_some_and(super::runs);
+        let running = device.transport.as_ref().is_some_and(super::runs);
         anyhow::ensure!(
             self.kept.is_some() || self.server.stateless || !running,
             "the device program {} has no way to say what it is in the middle of (vhost-user's DEVICE_STATE), and is not said to be stateless: its machine's state cannot be taken",
@@ -971,8 +968,7 @@ impl Backend for Served {
             .as_ref()
             .context("the state says nothing of the device's program")?;
         anyhow::ensure!(
-            served.by == self.server.by.as_str()
-                && served.device == u32::from(self.server.device),
+            served.by == self.server.by.as_str() && served.device == u32::from(self.server.device),
             "the state is of a device the program {} serves (virtio device {}), and here the program {} does (virtio device {})",
             served.by,
             served.device,

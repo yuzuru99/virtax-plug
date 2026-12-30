@@ -300,7 +300,8 @@ impl Bench {
                     at: worker_at(first).to_string(),
                     kind: cluster::NodeKind::Worker as i32,
                     applies: Some(virtax_cluster::APPLIES),
-                    has: Some(virtax_machine::proto::Has { device_programs: Vec::new(),
+                    has: Some(virtax_machine::proto::Has {
+                        device_programs: Vec::new(),
                         architecture: virtax_machine::proto::Architecture::X8664 as i32,
                         interrupt_controllers: Vec::new(),
                     }),

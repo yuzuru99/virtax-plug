@@ -95,7 +95,10 @@ impl Scenario {
             let (name, value) = pair
                 .split_once('=')
                 .with_context(|| format!("--env takes NAME=VALUE, not {pair}"))?;
-            given.push_str(&format!("export {name}='{}'\n", value.replace('\'', r"'\''")));
+            given.push_str(&format!(
+                "export {name}='{}'\n",
+                value.replace('\'', r"'\''")
+            ));
         }
         let script = |name: &str| {
             let path = place.join(name);
@@ -245,11 +248,7 @@ async fn next(
 #[tokio::main]
 async fn main() -> anyhow::Result<std::process::ExitCode> {
     let arguments = Arguments::parse();
-    let lab = Lab::new(
-        Client::from_env().await?,
-        arguments.cpus,
-        arguments.memory,
-    );
+    let lab = Lab::new(Client::from_env().await?, arguments.cpus, arguments.memory);
     let done = tokio::select! {
         done = explore(&arguments, &lab) => done,
         _ = stopped() => Err(anyhow::anyhow!("stopped before it was done")),
@@ -419,7 +418,10 @@ async fn stage(
             order += 1;
             tried.spawn(async move {
                 let done = bench.live(&moment, end).await;
-                (place, done.with_context(|| format!("with the flush's {end}")))
+                (
+                    place,
+                    done.with_context(|| format!("with the flush's {end}")),
+                )
             });
         }
     }

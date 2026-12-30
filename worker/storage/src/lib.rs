@@ -531,14 +531,16 @@ pub async fn serve(
             stop.clone(),
         ),
         virtax_program::serve_unix(
-            Server::builder().add_service(link_layer.layer(
-                storage_link_server::StorageLinkServer::new(link::LinkService {
-                    link: link.clone(),
-                    orders,
-                })
-                .max_decoding_message_size(MOST_MESSAGE)
-                .max_encoding_message_size(MOST_MESSAGE),
-            )),
+            Server::builder().add_service(
+                link_layer.layer(
+                    storage_link_server::StorageLinkServer::new(link::LinkService {
+                        link: link.clone(),
+                        orders,
+                    })
+                    .max_decoding_message_size(MOST_MESSAGE)
+                    .max_encoding_message_size(MOST_MESSAGE),
+                )
+            ),
             &sockets.link,
             stop,
         ),

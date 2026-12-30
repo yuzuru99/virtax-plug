@@ -657,7 +657,9 @@ impl Orders {
                 });
             }
             Job::Keep { point, state, seen } => {
-                let kept = self.engine.keep_state_seeing(point, &state.0, seen.as_ref());
+                let kept = self
+                    .engine
+                    .keep_state_seeing(point, &state.0, seen.as_ref());
                 self.engine.keep_ended(point);
                 kept?;
             }

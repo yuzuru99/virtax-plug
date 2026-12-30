@@ -941,7 +941,8 @@ fn a_run_of_applied_changes_gives_the_events_it_gave_before() {
                     at: format!("10.0.0.{}", dice.roll(200)),
                     kind: virtax_cluster::proto::NodeKind::Worker as i32,
                     applies: Some(virtax_cluster::APPLIES),
-                    has: Some(virtax_machine::proto::Has { device_programs: Vec::new(),
+                    has: Some(virtax_machine::proto::Has {
+                        device_programs: Vec::new(),
                         architecture: virtax_machine::proto::Architecture::X8664 as i32,
                         interrupt_controllers: Vec::new(),
                     }),

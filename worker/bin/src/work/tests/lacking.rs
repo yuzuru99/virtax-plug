@@ -51,7 +51,8 @@ async fn a_layer_the_cluster_lists_here_but_the_host_module_let_go_is_brought_ag
         link: Link::open(link_at, local.clone()),
         memory: Arc::new(memory.clone()),
         processes: Arc::new(FakeProcesses::default()),
-        paths: Paths { devices: Default::default(),
+        paths: Paths {
+            devices: Default::default(),
             vmm: "virtax-vmm".into(),
             vmms: directory.path().join("vmm"),
             blocks: directory.path().join("blocks.sock"),

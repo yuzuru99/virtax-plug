@@ -61,7 +61,8 @@ fn state(assets: &str) -> proto::Saved {
 
 fn taking(from: &Path, saved: Option<proto::Saved>, seen: Option<proto::Seen>) -> TakeRequest {
     TakeRequest {
-        machine: Some(machine::Machine { served: Vec::new(),
+        machine: Some(machine::Machine {
+            served: Vec::new(),
             id: "virtax-carried".into(),
             cpus: 1,
             memory: 1 << 30,
@@ -79,7 +80,8 @@ fn taking(from: &Path, saved: Option<proto::Saved>, seen: Option<proto::Seen>) -
             }),
             nets: Vec::new(),
         }),
-        fittings: Some(Fitted { servers: Default::default(),
+        fittings: Some(Fitted {
+            servers: Default::default(),
             boot: Some(fittings::Boot::Kernel(KernelBoot {
                 kernel: "/nowhere/bzImage".into(),
                 command_line: String::new(),

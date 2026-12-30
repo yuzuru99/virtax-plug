@@ -48,7 +48,8 @@ fn cluster() -> State {
             at: String::from("10.0.0.1"),
             kind: proto::NodeKind::Worker as i32,
             applies: None,
-            has: Some(virtax_machine::proto::Has { device_programs: Vec::new(),
+            has: Some(virtax_machine::proto::Has {
+                device_programs: Vec::new(),
                 architecture: virtax_machine::proto::Architecture::X8664 as i32,
                 interrupt_controllers: Vec::new(),
             }),
@@ -138,7 +139,8 @@ fn a_stopped_machine_is_on_no_worker_and_a_start_places_it_anew() {
             at: String::from("10.0.0.2"),
             kind: proto::NodeKind::Worker as i32,
             applies: None,
-            has: Some(virtax_machine::proto::Has { device_programs: Vec::new(),
+            has: Some(virtax_machine::proto::Has {
+                device_programs: Vec::new(),
                 architecture: virtax_machine::proto::Architecture::X8664 as i32,
                 interrupt_controllers: Vec::new(),
             }),

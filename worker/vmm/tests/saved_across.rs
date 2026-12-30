@@ -109,7 +109,8 @@ impl Console {
 
 fn request(memory: &str, root: &std::path::Path, state: Option<Vec<u8>>) -> TakeRequest {
     TakeRequest {
-        machine: Some(machine::Machine { served: Vec::new(),
+        machine: Some(machine::Machine {
+            served: Vec::new(),
             id: "virtax-try-saved".into(),
             cpus: 1,
             memory: MEMORY,
@@ -127,7 +128,8 @@ fn request(memory: &str, root: &std::path::Path, state: Option<Vec<u8>>) -> Take
             }),
             nets: Vec::new(),
         }),
-        fittings: Some(Fittings { servers: Default::default(),
+        fittings: Some(Fittings {
+            servers: Default::default(),
             interrupt_controller: virtax_vmm::proto::saved::InterruptController::GicV3.into(),
             seen: None,
             boot: Some(fittings::Boot::Kernel(KernelBoot {

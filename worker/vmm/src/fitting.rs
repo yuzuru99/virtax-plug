@@ -82,10 +82,7 @@ impl Stays {
     }
 
     pub fn take(&self) -> Option<Box<dyn std::any::Any + Send>> {
-        self.0
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .take()
+        self.0.lock().unwrap_or_else(PoisonError::into_inner).take()
     }
 }
 
@@ -275,7 +272,9 @@ pub enum Mismatch {
     NoTap(NoTap),
     #[error(transparent)]
     WrongFittings(WrongFittings),
-    #[error("the machine's device {served} is served by {by}, and the vmm is handed nothing to run for it")]
+    #[error(
+        "the machine's device {served} is served by {by}, and the vmm is handed nothing to run for it"
+    )]
     NoServer { served: ServedName, by: ServerName },
 }
 

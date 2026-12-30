@@ -193,7 +193,10 @@ impl Guest {
     pub async fn tell(&self, line: &str) -> anyhow::Result<Value> {
         let path = self.socket();
         let mut stream = UnixStream::connect(&path).await.with_context(|| {
-            format!("cannot reach the disk at {}: this runs as root on the machine's worker", path.display())
+            format!(
+                "cannot reach the disk at {}: this runs as root on the machine's worker",
+                path.display()
+            )
         })?;
         stream.write_all(format!("{line}\n").as_bytes()).await?;
         let mut answer = String::new();
@@ -229,7 +232,10 @@ impl Guest {
     pub async fn run(&self, script: &str, said: &str) -> anyhow::Result<Ran> {
         let exec = Exec::new(["sh", "-c", script])
             .env("SAID", said)
-            .env("PATH", "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin")
+            .env(
+                "PATH",
+                "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin",
+            )
             .env("HOME", "/root");
         let mut written = self.machine().exec(exec, tokio_stream::empty()).await?;
         let mut wrote = Vec::new();
@@ -262,7 +268,10 @@ impl Guest {
         tell: UnboundedSender<Told>,
     ) -> anyhow::Result<()> {
         let exec = Exec::new(["sh", "-c", script])
-            .env("PATH", "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin")
+            .env(
+                "PATH",
+                "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin",
+            )
             .env("HOME", "/root")
             .name(name)
             .keep();

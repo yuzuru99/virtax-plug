@@ -96,7 +96,8 @@ async fn a_vmm_built_ahead_writes_nothing_into_the_machine_s_memory() {
     virtio::tap::hold(&tap).expect("the tap is held, as it is for a machine on its way");
     let boot = BlockName::from("boot");
     let net = NetName::from("eth0");
-    let machine = Machine { served: Vec::new(),
+    let machine = Machine {
+        served: Vec::new(),
         id: MachineId::from("virtax-try-untouched"),
         cpus: 2,
         memory: Bytes(SIZE),
@@ -120,7 +121,8 @@ async fn a_vmm_built_ahead_writes_nothing_into_the_machine_s_memory() {
             address: MachineAddress::from("10.99.0.2"),
         }],
     };
-    let fittings = Fittings { servers: Default::default(),
+    let fittings = Fittings {
+        servers: Default::default(),
         boot: fitting::Boot::Kernel {
             kernel: std::path::PathBuf::from("/nowhere/bzImage").into(),
             command_line: String::new(),

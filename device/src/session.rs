@@ -12,23 +12,21 @@ use std::time::Duration;
 use vhost::VhostUserMemoryRegionBase;
 use vhost::vhost_user::message::{
     VhostTransferStateDirection, VhostTransferStatePhase, VhostUserConfigFlags, VhostUserInflight,
-    VhostUserMemoryRegion, VhostUserProtocolFeatures,
-    VhostUserSharedMsg, VhostUserShMemConfig, VhostUserSingleMemoryRegion, VhostUserVirtioFeatures,
-    VhostUserVringAddrFlags, VhostUserVringState,
+    VhostUserMemoryRegion, VhostUserProtocolFeatures, VhostUserShMemConfig, VhostUserSharedMsg,
+    VhostUserSingleMemoryRegion, VhostUserVirtioFeatures, VhostUserVringAddrFlags,
+    VhostUserVringState,
 };
 use vhost::vhost_user::{
     Backend, BackendReqHandler, Error, GpuBackend, Result, VhostUserBackendReqHandlerMut,
     VhostUserFrontendReqHandler,
 };
 use virtio_queue::QueueT;
-use vm_memory::{
-    FileOffset, GuestAddress, GuestMemoryMmap, GuestRegionMmap, MmapRegion,
-};
+use vm_memory::{FileOffset, GuestAddress, GuestMemoryMmap, GuestRegionMmap, MmapRegion};
 use vmm_sys_util::eventfd::{EFD_NONBLOCK, EventFd};
 
+use crate::Device;
 use crate::machine::Machine;
 use crate::state::State;
-use crate::Device;
 
 const VERSION_1: u64 = 1 << 32;
 const RING_EVENT_IDX: u64 = 1 << 29;
@@ -245,9 +243,8 @@ impl<D: Device> VhostUserBackendReqHandlerMut for Served<D> {
         let mut maps = Vec::with_capacity(regions.len());
         for (region, file) in regions.iter().zip(files) {
             let size = usize::try_from(region.memory_size).map_err(failed)?;
-            let map =
-                MmapRegion::from_file(FileOffset::new(file, region.mmap_offset), size)
-                    .map_err(failed)?;
+            let map = MmapRegion::from_file(FileOffset::new(file, region.mmap_offset), size)
+                .map_err(failed)?;
             maps.push(
                 GuestRegionMmap::new(map, GuestAddress(region.guest_phys_addr))
                     .ok_or(Error::InvalidParam)?,
@@ -258,8 +255,7 @@ impl<D: Device> VhostUserBackendReqHandlerMut for Served<D> {
                 guest: region.guest_phys_addr,
             });
         }
-        self.machine.memory =
-            Some(GuestMemoryMmap::from_regions(maps).map_err(failed)?);
+        self.machine.memory = Some(GuestMemoryMmap::from_regions(maps).map_err(failed)?);
         self.mappings = mappings;
         Ok(None)
     }
@@ -368,7 +364,12 @@ impl<D: Device> VhostUserBackendReqHandlerMut for Served<D> {
             .collect())
     }
 
-    fn set_config(&mut self, offset: u32, bytes: &[u8], _flags: VhostUserConfigFlags) -> Result<()> {
+    fn set_config(
+        &mut self,
+        offset: u32,
+        bytes: &[u8],
+        _flags: VhostUserConfigFlags,
+    ) -> Result<()> {
         self.device.write_config(offset as usize, bytes);
         Ok(())
     }
@@ -389,11 +390,15 @@ impl<D: Device> VhostUserBackendReqHandlerMut for Served<D> {
         &mut self,
         _inflight: &VhostUserInflight,
     ) -> Result<(VhostUserInflight, File)> {
-        Err(Error::InvalidOperation("requests in flight are in the state"))
+        Err(Error::InvalidOperation(
+            "requests in flight are in the state",
+        ))
     }
 
     fn set_inflight_fd(&mut self, _inflight: &VhostUserInflight, _file: File) -> Result<()> {
-        Err(Error::InvalidOperation("requests in flight are in the state"))
+        Err(Error::InvalidOperation(
+            "requests in flight are in the state",
+        ))
     }
 
     fn get_max_mem_slots(&mut self) -> Result<u64> {
@@ -439,9 +444,7 @@ impl<D: Device> VhostUserBackendReqHandlerMut for Served<D> {
         let gone = || failed("the state's thread ended");
         match self.moving.take() {
             None => Err(Error::InvalidOperation("no state was asked for")),
-            Some(Moving::Saving(saving)) => {
-                saving.join().map_err(|_| gone())?.map_err(failed)
-            }
+            Some(Moving::Saving(saving)) => saving.join().map_err(|_| gone())?.map_err(failed),
             Some(Moving::Loading(loading)) => {
                 let bytes = loading.join().map_err(|_| gone())?.map_err(failed)?;
                 let state = State::read(&bytes).map_err(failed)?;

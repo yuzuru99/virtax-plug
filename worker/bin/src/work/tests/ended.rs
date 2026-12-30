@@ -89,7 +89,8 @@ async fn running(bench: &Bench, machine: &str, address: &str) {
         &bench.local,
         Want::Create {
             machine: machine.into(),
-            shape: Shape { served: Vec::new(),
+            shape: Shape {
+                served: Vec::new(),
                 cpus: 1,
                 memory: 64 * MIB,
                 boot: "root".into(),
@@ -305,7 +306,8 @@ fn an_end_and_the_machine_stopping_in_either_order_end_as_the_record_has_it() {
                     Machine {
                         interrupt_controller: crate::state::InterruptController::GicV3,
                         most: None,
-                        shape: Shape { served: Vec::new(),
+                        shape: Shape {
+                            served: Vec::new(),
                             cpus: 1,
                             memory: 64 * MIB,
                             boot: "root".into(),
@@ -421,7 +423,8 @@ async fn the_ends_are_asked_only_once_init_answered_the_run_s_begin() {
         &bench.local,
         Want::Create {
             machine: machine.into(),
-            shape: Shape { served: Vec::new(),
+            shape: Shape {
+                served: Vec::new(),
                 cpus: 1,
                 memory: 64 * MIB,
                 boot: "root".into(),

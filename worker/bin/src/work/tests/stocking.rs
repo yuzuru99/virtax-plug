@@ -51,7 +51,8 @@ async fn a_worker_answers_another_while_its_spare_vmms_are_still_starting() {
         link: Link::open(directory.path().join("link.sock"), local.clone()),
         memory: Arc::new(FakeMemory::default()),
         processes,
-        paths: Paths { devices: Default::default(),
+        paths: Paths {
+            devices: Default::default(),
             vmm: "virtax-vmm".into(),
             vmms: directory.path().join("vmm"),
             blocks: directory.path().join("blocks.sock"),

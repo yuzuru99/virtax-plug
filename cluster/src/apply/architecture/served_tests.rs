@@ -104,8 +104,7 @@ fn a_machine_is_placed_where_every_program_of_its_devices_is() {
     worker_with(&mut state, "w-both", &["even", "odd"]);
     let both = || vec![served("a", "odd"), served("b", "even"), served("c", "odd")];
     for number in 0..3 {
-        let placed: proto::Placed =
-            done(&made(&mut state, &format!("m-{number}"), both(), ""));
+        let placed: proto::Placed = done(&made(&mut state, &format!("m-{number}"), both(), ""));
         assert_eq!(placed.on.as_deref(), Some("w-both"));
     }
 
@@ -129,8 +128,7 @@ fn a_machine_moves_only_to_a_worker_that_has_its_programs() {
     worker_with(&mut state, "w-1", &["odd"]);
     worker_with(&mut state, "w-2", &[]);
     worker_with(&mut state, "w-3", &["odd"]);
-    let placed: proto::Placed =
-        done(&made(&mut state, "m-1", vec![served("disk", "odd")], "w-1"));
+    let placed: proto::Placed = done(&made(&mut state, "m-1", vec![served("disk", "odd")], "w-1"));
     assert_eq!(placed.on.as_deref(), Some("w-1"));
     runs(&mut state, "m-1", "w-1");
     let (words, detail) = why(&moved(&mut state, "m-1", "w-2"));

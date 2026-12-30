@@ -67,7 +67,10 @@ impl Device for Slow {
         if self.kind == "dies" {
             std::process::exit(1);
         }
-        let asked = machine.read(ticket, 0, 4).try_into().map_or(0, u32::from_le_bytes);
+        let asked = machine
+            .read(ticket, 0, 4)
+            .try_into()
+            .map_or(0, u32::from_le_bytes);
         let due = machine.now() + Duration::from_millis(asked.into());
         self.kept.push((ticket, due));
         self.settle(machine);
@@ -116,9 +119,8 @@ impl Device for Slow {
 /// No test: what this program is when a test has the vmm run it.
 #[test]
 fn program() {
-    let said = |name: &str| {
-        std::env::args().find_map(|word| Some(word.strip_prefix(name)?.to_owned()))
-    };
+    let said =
+        |name: &str| std::env::args().find_map(|word| Some(word.strip_prefix(name)?.to_owned()));
     let Some(fd) = said("fd=") else {
         return;
     };
@@ -214,10 +216,15 @@ impl Guest {
     fn ask(&mut self, milliseconds: u32) {
         let head = self.asked % (SIZE / 2);
         self.memory
-            .write_obj(milliseconds, GuestAddress(BUFFERS + 0x100 * u64::from(head)))
+            .write_obj(
+                milliseconds,
+                GuestAddress(BUFFERS + 0x100 * u64::from(head)),
+            )
             .unwrap();
         let place = AVAILABLE + 4 + 2 * u64::from(self.asked % SIZE);
-        self.memory.write_obj(2 * head, GuestAddress(place)).unwrap();
+        self.memory
+            .write_obj(2 * head, GuestAddress(place))
+            .unwrap();
         self.asked = self.asked.wrapping_add(1);
         std::sync::atomic::fence(std::sync::atomic::Ordering::SeqCst);
         self.memory
@@ -301,7 +308,9 @@ fn state(device: &Served) -> anyhow::Result<saved::Device> {
 fn a_request_under_way_is_in_the_state_and_each_fork_answers_it_itself() {
     let mut guest = Guest::new();
     let mut original = device("keeps");
-    guest.start(&mut original, Activated::ByDriver, None).unwrap();
+    guest
+        .start(&mut original, Activated::ByDriver, None)
+        .unwrap();
     guest.ask(0);
     guest.wait(1);
     guest.ask(400);
@@ -310,7 +319,11 @@ fn a_request_under_way_is_in_the_state_and_each_fork_answers_it_itself() {
     assert_eq!(guest.answer(1).0, 2, "the later request was answered first");
 
     let at = original.quiesce().unwrap()[0].expect("the queue ran");
-    assert_eq!((at.next_avail, at.next_used), (3, 2), "one of three is under way");
+    assert_eq!(
+        (at.next_avail, at.next_used),
+        (3, 2),
+        "one of three is under way"
+    );
     let state = state(&original).unwrap();
     let mut processes = vec![guest.answer(1).2];
     let forks: Vec<(Guest, Served)> = (0..3)
@@ -318,11 +331,14 @@ fn a_request_under_way_is_in_the_state_and_each_fork_answers_it_itself() {
             let fork = guest.fork();
             let mut device = device("keeps");
             device.restore_more(&state).unwrap();
-            fork.start(&mut device, Activated::FromState, Some(at)).unwrap();
+            fork.start(&mut device, Activated::FromState, Some(at))
+                .unwrap();
             (fork, device)
         })
         .collect();
-    guest.start(&mut original, Activated::AfterPause, Some(at)).unwrap();
+    guest
+        .start(&mut original, Activated::AfterPause, Some(at))
+        .unwrap();
     for machine in forks.iter().map(|(fork, _)| fork).chain([&guest]) {
         machine.wait(3);
         let (request, before, process) = machine.answer(2);
@@ -330,11 +346,19 @@ fn a_request_under_way_is_in_the_state_and_each_fork_answers_it_itself() {
         processes.push(process);
     }
     let original = processes.remove(0);
-    assert_eq!(processes.pop(), Some(original), "the original went on with its own");
+    assert_eq!(
+        processes.pop(),
+        Some(original),
+        "the original went on with its own"
+    );
     processes.push(original);
     processes.sort_unstable();
     processes.dedup();
-    assert_eq!(processes.len(), 4, "each fork's was answered by a program of its own");
+    assert_eq!(
+        processes.len(),
+        4,
+        "each fork's was answered by a program of its own"
+    );
 }
 
 #[test]
@@ -376,9 +400,13 @@ fn every_request_is_answered_once_over_many_stops() {
             let state = state(&device).unwrap();
             device = self::device("keeps");
             device.restore_more(&state).unwrap();
-            guest.start(&mut device, Activated::FromState, Some(at)).unwrap();
+            guest
+                .start(&mut device, Activated::FromState, Some(at))
+                .unwrap();
         } else {
-            guest.start(&mut device, Activated::AfterPause, Some(at)).unwrap();
+            guest
+                .start(&mut device, Activated::AfterPause, Some(at))
+                .unwrap();
         }
         guest.wait(guest.asked);
         let mut answered: Vec<u16> = (0..SIZE / 2)
@@ -442,7 +470,9 @@ fn a_state_of_another_program_is_refused() {
     device.quiesce().unwrap();
     let mut state = state(&device).unwrap();
     state.served.as_mut().unwrap().by = "other".into();
-    let error = self::device("keeps").restore_more(&state).expect_err("refused");
+    let error = self::device("keeps")
+        .restore_more(&state)
+        .expect_err("refused");
     assert!(format!("{error:#}").contains("other"), "{error:#}");
 }
 
@@ -470,5 +500,8 @@ fn a_program_stays_while_its_machine_restarts_and_goes_with_it() {
 
     leaving.gone();
     after.end();
-    assert!(server.stays.take().is_none(), "nothing waits for a machine that is gone");
+    assert!(
+        server.stays.take().is_none(),
+        "nothing waits for a machine that is gone"
+    );
 }

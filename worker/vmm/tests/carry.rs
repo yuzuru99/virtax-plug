@@ -204,7 +204,8 @@ fn machine(cpus: u32, memory: u64, address: Option<&str>) -> Machine {
         name: BlockName::from("root"),
         volume: VolumeName::from(VOLUME),
     };
-    Machine { served: Vec::new(),
+    Machine {
+        served: Vec::new(),
         id: MachineId::from("virtax-try"),
         cpus,
         memory: Bytes(memory),
@@ -302,7 +303,8 @@ async fn a_machine_saved_while_paused_carries_on_from_its_state() {
     if let Some((_, address)) = &network {
         command_line.push_str(&format!(" virtax_address={address}"));
     }
-    let fittings = Fittings { servers: Default::default(),
+    let fittings = Fittings {
+        servers: Default::default(),
         interrupt_controller: fitting::InterruptController::GicV3,
         seen: None,
         boot: fitting::Boot::Kernel {
@@ -505,7 +507,8 @@ async fn what_is_typed_in_while_the_state_is_read_goes_in_only_after() {
     }
     let storage = Storage::new(&blocks, tokio::runtime::Handle::current());
     let machine = machine(4, size, None);
-    let fittings = Fittings { servers: Default::default(),
+    let fittings = Fittings {
+        servers: Default::default(),
         interrupt_controller: fitting::InterruptController::GicV3,
         seen: None,
         boot: fitting::Boot::Kernel {
@@ -615,7 +618,8 @@ async fn an_edge_raised_while_the_state_is_read_is_in_the_state_taken() {
     }
     let storage = Storage::new(&blocks, tokio::runtime::Handle::current());
     let machine = machine(2, size, None);
-    let fittings = Fittings { servers: Default::default(),
+    let fittings = Fittings {
+        servers: Default::default(),
         interrupt_controller: fitting::InterruptController::GicV3,
         seen: None,
         boot: fitting::Boot::Kernel {

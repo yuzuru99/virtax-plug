@@ -2647,7 +2647,8 @@ impl Log {
         let x86 = model::Architecture::X8664 as i32;
         self.push(C::HasSaid(proto::HasSaid {
             node: String::from(WORKERS[0]),
-            has: Some(model::Has { device_programs: Vec::new(),
+            has: Some(model::Has {
+                device_programs: Vec::new(),
                 architecture: arm,
                 interrupt_controllers: Vec::new(),
             }),
@@ -2684,7 +2685,8 @@ impl Log {
         self.rules = 8;
         self.push(C::HasSaid(proto::HasSaid {
             node: String::from(WORKERS[0]),
-            has: Some(model::Has { device_programs: Vec::new(),
+            has: Some(model::Has {
+                device_programs: Vec::new(),
                 architecture: arm,
                 interrupt_controllers: Vec::new(),
             }),
@@ -2692,7 +2694,8 @@ impl Log {
         for worker in &WORKERS[1..] {
             self.push(C::HasSaid(proto::HasSaid {
                 node: String::from(*worker),
-                has: Some(model::Has { device_programs: Vec::new(),
+                has: Some(model::Has {
+                    device_programs: Vec::new(),
                     architecture: x86,
                     interrupt_controllers: Vec::new(),
                 }),
@@ -2767,7 +2770,8 @@ impl Log {
         let v2 = model::InterruptController::GicV2 as i32;
         let says = |controllers: Vec<i32>| proto::HasSaid {
             node: String::from(WORKERS[0]),
-            has: Some(model::Has { device_programs: Vec::new(),
+            has: Some(model::Has {
+                device_programs: Vec::new(),
                 architecture: arm,
                 interrupt_controllers: controllers,
             }),
@@ -5613,7 +5617,8 @@ impl Log {
 /// the eighth rules, which keep it; nothing below them, so that their logs
 /// are the very bytes they were.
 fn x86_64_has(rules: u32) -> Option<model::Has> {
-    (rules >= 8).then(|| model::Has { device_programs: Vec::new(),
+    (rules >= 8).then(|| model::Has {
+        device_programs: Vec::new(),
         architecture: model::Architecture::X8664 as i32,
         interrupt_controllers: Vec::new(),
     })

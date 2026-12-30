@@ -124,9 +124,7 @@ impl Reach {
 }
 
 /// The programs that serve one of `devices`, each once, in order.
-pub fn programs_of<'a>(
-    devices: impl IntoIterator<Item = &'a model::device::Kind>,
-) -> Vec<String> {
+pub fn programs_of<'a>(devices: impl IntoIterator<Item = &'a model::device::Kind>) -> Vec<String> {
     let programs: BTreeSet<&String> = devices
         .into_iter()
         .filter_map(|kind| match kind {
@@ -1151,8 +1149,7 @@ pub fn programs_there(
     worker: &str,
     programs: &[String],
 ) -> Result<(), Refusal> {
-    let lacks =
-        super::architecture::lacks_programs(&super::architecture::has_of(member), programs);
+    let lacks = super::architecture::lacks_programs(&super::architecture::has_of(member), programs);
     match lacks.is_empty() {
         true => Ok(()),
         false => Err(model::NoRoom {

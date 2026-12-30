@@ -118,7 +118,10 @@ async fn settle(
     let [wrote, read, miss] = said
         .as_deref()
         .map(|said| {
-            let words: Vec<u64> = said.split(' ').filter_map(|word| word.parse().ok()).collect();
+            let words: Vec<u64> = said
+                .split(' ')
+                .filter_map(|word| word.parse().ok())
+                .collect();
             [0, 1, 2].map(|at| words.get(at).copied().unwrap_or(0))
         })
         .unwrap_or_default();
@@ -145,9 +148,17 @@ async fn settle(
     }
     let kernel = line
         .guest
-        .run("dmesg | grep -iE 'not a head|virtio.*(error|broken)|hung task|I/O error' | head -3", "")
+        .run(
+            "dmesg | grep -iE 'not a head|virtio.*(error|broken)|hung task|I/O error' | head -3",
+            "",
+        )
         .await?;
-    wrong.extend(kernel.wrote.lines().map(|line| format!("its kernel said: {line}")));
+    wrong.extend(
+        kernel
+            .wrote
+            .lines()
+            .map(|line| format!("its kernel said: {line}")),
+    );
     line.guest.remove().await?;
     Ok(Account {
         deep: line.deep,
@@ -179,12 +190,18 @@ async fn first(
     let base: DiskId = arguments.base.as_str().into();
     let guest = lab.boot(&base, "ledger").await?;
     guest
-        .run(&format!("cat > /root/ledger.py <<'PY'\n{SCRIPT}\nPY\nsync"), "")
+        .run(
+            &format!("cat > /root/ledger.py <<'PY'\n{SCRIPT}\nPY\nsync"),
+            "",
+        )
         .await?
         .well("putting the script there")?;
     let before = counts(&guest).await?;
     guest
-        .tell(&format!("delay {} {}", arguments.delay[0], arguments.delay[1]))
+        .tell(&format!(
+            "delay {} {}",
+            arguments.delay[0], arguments.delay[1]
+        ))
         .await?;
     let (tell, told) = unbounded_channel();
     let command = format!(

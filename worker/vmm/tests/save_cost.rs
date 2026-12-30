@@ -306,7 +306,8 @@ async fn what_holding_a_machine_still_and_taking_its_state_costs() {
     let size = 1u64 << 30;
     let first = blocks.remove(0);
     let cpus8 = u8::try_from(cpus).expect("at most 255 processors");
-    let machine = Machine { served: Vec::new(),
+    let machine = Machine {
+        served: Vec::new(),
         id: MachineId::from("virtax-try-save"),
         cpus: u32::from(cpus8),
         memory: Bytes(size),
@@ -330,7 +331,8 @@ async fn what_holding_a_machine_still_and_taking_its_state_costs() {
             })
             .collect(),
     };
-    let fittings = Fittings { servers: Default::default(),
+    let fittings = Fittings {
+        servers: Default::default(),
         interrupt_controller: fitting::InterruptController::GicV3,
         seen: None,
         boot: fitting::Boot::Kernel {

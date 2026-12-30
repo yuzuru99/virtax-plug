@@ -2905,7 +2905,8 @@ mod tests {
                     Point {
                         of: MachineId::from("mch_a"),
                         kept: Kept::WhileMoving,
-                        shape: Shape { served: Vec::new(),
+                        shape: Shape {
+                            served: Vec::new(),
                             cpus: 1,
                             memory: 64 << 20,
                             boot: "root".into(),

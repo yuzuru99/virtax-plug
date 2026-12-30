@@ -6,7 +6,8 @@ use super::Differing;
 use crate::proto::saved;
 
 fn machine(blocks: &[&str], nets: &[&str]) -> Machine {
-    Machine { served: Vec::new(),
+    Machine {
+        served: Vec::new(),
         id: MachineId::from("m"),
         cpus: 1,
         memory: Bytes(1 << 28),

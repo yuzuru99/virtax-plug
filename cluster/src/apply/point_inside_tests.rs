@@ -48,7 +48,8 @@ fn cluster() -> State {
             at: String::from("10.0.0.1"),
             kind: proto::NodeKind::Worker as i32,
             applies: None,
-            has: Some(virtax_machine::proto::Has { device_programs: Vec::new(),
+            has: Some(virtax_machine::proto::Has {
+                device_programs: Vec::new(),
                 architecture: virtax_machine::proto::Architecture::X8664 as i32,
                 interrupt_controllers: Vec::new(),
             }),
@@ -264,7 +265,8 @@ fn a_machine_from_a_point_not_ready_yet_goes_on_the_worker_the_point_was_taken_o
             at: String::from("10.0.0.2"),
             kind: proto::NodeKind::Worker as i32,
             applies: None,
-            has: Some(virtax_machine::proto::Has { device_programs: Vec::new(),
+            has: Some(virtax_machine::proto::Has {
+                device_programs: Vec::new(),
                 architecture: virtax_machine::proto::Architecture::X8664 as i32,
                 interrupt_controllers: Vec::new(),
             }),

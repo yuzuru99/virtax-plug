@@ -101,7 +101,8 @@ async fn a_call_goes_to_the_machine_and_back() {
 
     let (seen, _typing) = console(&mut vmm).await;
     vmm.take(TakeRequest {
-        machine: Some(machine::Machine { served: Vec::new(),
+        machine: Some(machine::Machine {
+            served: Vec::new(),
             id: "virtax-inside-vsock".into(),
             cpus: 1,
             memory,
@@ -116,7 +117,8 @@ async fn a_call_goes_to_the_machine_and_back() {
             }),
             nets: Vec::new(),
         }),
-        fittings: Some(Fittings { servers: Default::default(),
+        fittings: Some(Fittings {
+            servers: Default::default(),
             interrupt_controller: virtax_vmm::proto::saved::InterruptController::GicV3.into(),
             seen: None,
             boot: Some(fittings::Boot::Kernel(KernelBoot {

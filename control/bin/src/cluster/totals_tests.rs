@@ -120,7 +120,8 @@ fn the_totals_are_given_for_each_architecture_x86_64_first() {
                 30,
             ),
             Member {
-                has: Some(Has { device_programs: Vec::new(),
+                has: Some(Has {
+                    device_programs: Vec::new(),
                     architecture: arm,
                     interrupt_controllers: Vec::new(),
                 }),

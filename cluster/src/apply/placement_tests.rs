@@ -48,7 +48,8 @@ fn cluster() -> State {
             at: String::from("10.0.0.1"),
             kind: proto::NodeKind::Worker as i32,
             applies: None,
-            has: Some(virtax_machine::proto::Has { device_programs: Vec::new(),
+            has: Some(virtax_machine::proto::Has {
+                device_programs: Vec::new(),
                 architecture: virtax_machine::proto::Architecture::X8664 as i32,
                 interrupt_controllers: Vec::new(),
             }),
@@ -148,7 +149,8 @@ fn worker(state: &mut State, name: &str, cpus: u32, memory_total: u64) {
             at: String::from("10.0.0.9"),
             kind: proto::NodeKind::Worker as i32,
             applies: Some(crate::proto::Applies { from: 1, to: 5 }),
-            has: Some(virtax_machine::proto::Has { device_programs: Vec::new(),
+            has: Some(virtax_machine::proto::Has {
+                device_programs: Vec::new(),
                 architecture: virtax_machine::proto::Architecture::X8664 as i32,
                 interrupt_controllers: Vec::new(),
             }),
@@ -345,7 +347,8 @@ fn a_worker_that_has_not_said_its_size_is_picked_only_when_no_other_has_room() {
             at: String::from("10.0.0.8"),
             kind: proto::NodeKind::Worker as i32,
             applies: None,
-            has: Some(virtax_machine::proto::Has { device_programs: Vec::new(),
+            has: Some(virtax_machine::proto::Has {
+                device_programs: Vec::new(),
                 architecture: virtax_machine::proto::Architecture::X8664 as i32,
                 interrupt_controllers: Vec::new(),
             }),
@@ -634,7 +637,8 @@ fn of_workers_with_the_same_room_the_pick_is_the_one_that_joined_first_and_a_rej
     for name in ["wb", "wc", "wa"] {
         worker(&mut state, name, 8, 16 << 30);
     }
-    let need = place::Need { programs: Default::default(),
+    let need = place::Need {
+        programs: Default::default(),
         needs: None,
         cpus: 1,
         memory: 1 << 30,
@@ -851,7 +855,8 @@ fn what_a_worker_is_short_of_is_what_keeps_placement_off_it() {
     let mut kinds = std::collections::BTreeSet::new();
     for cpus in [2, 4, 6] {
         for more in [1, 4, 5, 6, 7, 8].map(|gib| gib * GIB) {
-            let need = place::Need { programs: Default::default(),
+            let need = place::Need {
+                programs: Default::default(),
                 cpus,
                 memory: more,
                 reach: place::Reach::default(),
@@ -913,7 +918,8 @@ fn short_agrees_with_check(
     let mut kinds = std::collections::BTreeSet::new();
     for &cpus in cpus {
         for &more in more {
-            let need = place::Need { programs: Default::default(),
+            let need = place::Need {
+                programs: Default::default(),
                 cpus,
                 memory: more,
                 reach: place::Reach::default(),
@@ -1014,7 +1020,8 @@ fn putting_away(rules: u32, total: u64, in_use: u64, file: u64, kept: Option<u64
             at: String::from("10.0.0.9"),
             kind: proto::NodeKind::Worker as i32,
             applies: Some(crate::APPLIES),
-            has: Some(virtax_machine::proto::Has { device_programs: Vec::new(),
+            has: Some(virtax_machine::proto::Has {
+                device_programs: Vec::new(),
                 architecture: virtax_machine::proto::Architecture::X8664 as i32,
                 interrupt_controllers: Vec::new(),
             }),

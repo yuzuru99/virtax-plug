@@ -709,7 +709,12 @@ impl<C: Cluster, P: Processes> Hand<C, P> {
                         name: served.name.0.clone(),
                         by: served.by.clone(),
                     }),
-                    server: Some(self.parts.paths.devices.server(&served.name.0, &served.by)?),
+                    server: Some(
+                        self.parts
+                            .paths
+                            .devices
+                            .server(&served.name.0, &served.by)?,
+                    ),
                 }),
             }),
         };
@@ -757,10 +762,9 @@ impl<C: Cluster, P: Processes> Hand<C, P> {
                 match device {
                     Device::Block(disk) => running.has.blocks.retain(|held| held.name != disk.name),
                     Device::Net(net) => running.has.nets.retain(|held| held.name != net.name),
-                    Device::Served(served) => running
-                        .has
-                        .served
-                        .retain(|held| held.name != served.name),
+                    Device::Served(served) => {
+                        running.has.served.retain(|held| held.name != served.name)
+                    }
                 }
                 return Ok(());
             }
@@ -1031,7 +1035,8 @@ mod moving_tests {
         let mut machine = Machine {
             interrupt_controller: crate::state::InterruptController::GicV3,
             most: None,
-            shape: crate::state::Shape { served: Vec::new(),
+            shape: crate::state::Shape {
+                served: Vec::new(),
                 cpus: 2,
                 memory: 1 << 30,
                 boot: "root".into(),

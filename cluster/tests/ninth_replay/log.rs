@@ -158,7 +158,8 @@ impl Ninth {
             at: format!("10.0.9.{address}"),
             kind: proto::NodeKind::Worker as i32,
             applies: Some(proto::Applies { from: 5, to }),
-            has: Some(model::Has { device_programs: Vec::new(),
+            has: Some(model::Has {
+                device_programs: Vec::new(),
                 architecture: model::Architecture::X8664 as i32,
                 interrupt_controllers: Vec::new(),
             }),

@@ -131,10 +131,9 @@ impl Api {
                     }
                     device::Kind::Served(served) => {
                         if !virtax_cluster::rules::fifteenth(state) {
-                            return Err(self.rules_not_agreed(
-                                state,
-                                virtax_cluster::rules::FIFTEENTH,
-                            ));
+                            return Err(
+                                self.rules_not_agreed(state, virtax_cluster::rules::FIFTEENTH)
+                            );
                         }
                         new_device::Kind::Served(served)
                     }

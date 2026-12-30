@@ -220,7 +220,8 @@ fn a_tie_in_placement_goes_to_the_worker_that_joined_first_from_the_fifth_rules(
         health: proto::Health::Alive as i32,
         ..Default::default()
     };
-    let need = place::Need { programs: Default::default(),
+    let need = place::Need {
+        programs: Default::default(),
         needs: None,
         cpus: 1,
         memory: 1 << 30,

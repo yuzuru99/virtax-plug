@@ -157,7 +157,8 @@ async fn started_named(name: &str, most: Option<crate::state::Most>) -> Trial {
         &local,
         Want::Create {
             machine: name.into(),
-            shape: Shape { served: Vec::new(),
+            shape: Shape {
+                served: Vec::new(),
                 cpus: 1,
                 memory: 64 * MIB,
                 boot: "root".into(),
@@ -185,7 +186,8 @@ async fn started_named(name: &str, most: Option<crate::state::Most>) -> Trial {
         link: Link::open(link_at, local.clone()),
         memory: Arc::new(FakeMemory::default()),
         processes: processes.clone(),
-        paths: Paths { devices: Default::default(),
+        paths: Paths {
+            devices: Default::default(),
             vmm: "virtax-vmm".into(),
             vmms: directory.path().join("vmm"),
             blocks: directory.path().join("blocks.sock"),

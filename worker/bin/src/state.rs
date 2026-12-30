@@ -2443,7 +2443,8 @@ mod tests {
         Machine {
             interrupt_controller: crate::state::InterruptController::GicV3,
             most: None,
-            shape: Shape { served: Vec::new(),
+            shape: Shape {
+                served: Vec::new(),
                 cpus: 1,
                 memory: MIB,
                 boot: "root".into(),

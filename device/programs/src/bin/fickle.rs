@@ -200,7 +200,9 @@ struct Fickle {
 fn asked(machine: &Machine, ticket: Ticket) -> Option<Asked> {
     let header: [u8; 16] = machine.read(ticket, 0, 16).try_into().ok()?;
     let status = machine.writable(ticket).checked_sub(1)?;
-    let word = |at: usize| u32::from_le_bytes([header[at], header[at + 1], header[at + 2], header[at + 3]]);
+    let word = |at: usize| {
+        u32::from_le_bytes([header[at], header[at + 1], header[at + 2], header[at + 3]])
+    };
     let kind = word(0);
     Some(Asked {
         kind,
@@ -355,7 +357,11 @@ impl Fickle {
             FLUSH => {
                 // What was answered before the flush came, and no more: a write
                 // made while it was under way is as uncertain as before.
-                while self.cache.front().is_some_and(|write| write.number <= after) {
+                while self
+                    .cache
+                    .front()
+                    .is_some_and(|write| write.number <= after)
+                {
                     self.settle_oldest();
                 }
                 self.done[1] += 1;

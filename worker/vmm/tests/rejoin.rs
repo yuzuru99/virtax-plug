@@ -408,7 +408,8 @@ impl Try {
         let storage = Storage::new(&blocks, tokio::runtime::Handle::current());
         let size = 512 << 20;
         let root = BlockName::from("root");
-        let machine = Machine { served: Vec::new(),
+        let machine = Machine {
+            served: Vec::new(),
             id: MachineId::from("virtax-try-rejoin"),
             cpus: 2,
             memory: Bytes(size),
@@ -429,7 +430,8 @@ impl Try {
             },
             nets: Vec::new(),
         };
-        let fittings = Fittings { servers: Default::default(),
+        let fittings = Fittings {
+            servers: Default::default(),
             interrupt_controller: fitting::InterruptController::GicV3,
             seen: None,
             boot: fitting::Boot::Kernel {

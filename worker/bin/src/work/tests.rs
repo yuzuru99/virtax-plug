@@ -3386,7 +3386,8 @@ async fn the_worker_creates_captures_carries_on_hibernates_wakes_and_removes_mac
         link: Link::open(link_at, local.clone()),
         memory: Arc::new(memory.clone()),
         processes: processes.clone(),
-        paths: Paths { devices: Default::default(),
+        paths: Paths {
+            devices: Default::default(),
             vmm: "virtax-vmm".into(),
             vmms: directory.path().join("vmm"),
             blocks: directory.path().join("blocks.sock"),
@@ -3446,7 +3447,8 @@ async fn the_worker_creates_captures_carries_on_hibernates_wakes_and_removes_mac
         &local,
         Want::Create {
             machine: "m".into(),
-            shape: Shape { served: Vec::new(),
+            shape: Shape {
+                served: Vec::new(),
                 cpus: 1,
                 memory: 64 * MIB,
                 boot: "root".into(),
@@ -3599,7 +3601,8 @@ async fn a_restarted_worker_finds_its_machines_and_spare_vmms_again() {
             link: Link::open(link_at.clone(), local.clone()),
             memory: Arc::new(memory.clone()),
             processes: processes.clone(),
-            paths: Paths { devices: Default::default(),
+            paths: Paths {
+                devices: Default::default(),
                 vmm: "virtax-vmm".into(),
                 vmms: directory.path().join("vmm"),
                 blocks: directory.path().join("blocks.sock"),
@@ -3627,7 +3630,8 @@ async fn a_restarted_worker_finds_its_machines_and_spare_vmms_again() {
         &local,
         Want::Create {
             machine: "m".into(),
-            shape: Shape { served: Vec::new(),
+            shape: Shape {
+                served: Vec::new(),
                 cpus: 1,
                 memory: 64 * MIB,
                 boot: "root".into(),
@@ -3904,7 +3908,8 @@ fn maker_worker(
         link: Link::open(directory.join("nobody.sock"), cluster),
         memory: Arc::new(FakeMemory::default()),
         processes: Arc::new(FakeProcesses::default()),
-        paths: Paths { devices: Default::default(),
+        paths: Paths {
+            devices: Default::default(),
             vmm: "virtax-vmm".into(),
             vmms: directory.join("vmm"),
             blocks: directory.join("blocks.sock"),
@@ -3931,7 +3936,8 @@ async fn a_worker_does_not_start_on_an_empty_held_json_and_says_which_file() {
         link: Link::open(directory.path().join("nobody.sock"), cluster),
         memory: Arc::new(FakeMemory::default()),
         processes: Arc::new(FakeProcesses::default()),
-        paths: Paths { devices: Default::default(),
+        paths: Paths {
+            devices: Default::default(),
             vmm: "virtax-vmm".into(),
             vmms: directory.path().join("vmm"),
             blocks: directory.path().join("blocks.sock"),
@@ -4527,7 +4533,8 @@ async fn init_is_told_the_nets_after_each_start_and_again_only_when_what_it_is_t
         &local,
         Want::Create {
             machine: "m".into(),
-            shape: Shape { served: Vec::new(),
+            shape: Shape {
+                served: Vec::new(),
                 cpus: 1,
                 memory: 64 * MIB,
                 boot: "root".into(),
@@ -4558,7 +4565,8 @@ async fn init_is_told_the_nets_after_each_start_and_again_only_when_what_it_is_t
         link: Link::open(link_at, local.clone()),
         memory: Arc::new(FakeMemory::default()),
         processes: processes.clone(),
-        paths: Paths { devices: Default::default(),
+        paths: Paths {
+            devices: Default::default(),
             vmm: "virtax-vmm".into(),
             vmms: directory.path().join("vmm"),
             blocks: directory.path().join("blocks.sock"),
@@ -4760,7 +4768,8 @@ async fn an_oci_machine_is_running_only_once_its_init_has_answered_begin() {
         &local,
         Want::Create {
             machine: "m".into(),
-            shape: Shape { served: Vec::new(),
+            shape: Shape {
+                served: Vec::new(),
                 cpus: 1,
                 memory: 64 * MIB,
                 boot: "root".into(),
@@ -4791,7 +4800,8 @@ async fn an_oci_machine_is_running_only_once_its_init_has_answered_begin() {
         link: Link::open(link_at, local.clone()),
         memory: Arc::new(FakeMemory::default()),
         processes: processes.clone(),
-        paths: Paths { devices: Default::default(),
+        paths: Paths {
+            devices: Default::default(),
             vmm: "virtax-vmm".into(),
             vmms: directory.path().join("vmm"),
             blocks: directory.path().join("blocks.sock"),
@@ -4861,7 +4871,8 @@ fn a_running_machine_the_state_places_elsewhere_by_mistake_is_kept() {
     let machine = |on: Option<&str>, wanted: Phase| Machine {
         interrupt_controller: crate::state::InterruptController::GicV3,
         most: None,
-        shape: Shape { served: Vec::new(),
+        shape: Shape {
+            served: Vec::new(),
             cpus: 1,
             memory: 64 * MIB,
             boot: "root".into(),
@@ -5092,7 +5103,8 @@ async fn a_machine_moving_away_is_held_put_in_the_pool_handed_over_and_let_go_on
         &local,
         Want::Create {
             machine: "m".into(),
-            shape: Shape { served: Vec::new(),
+            shape: Shape {
+                served: Vec::new(),
                 cpus: 1,
                 memory: 64 * MIB,
                 boot: "root".into(),
@@ -5116,7 +5128,8 @@ async fn a_machine_moving_away_is_held_put_in_the_pool_handed_over_and_let_go_on
         link: Link::open(link_at, local.clone()),
         memory: Arc::new(memory.clone()),
         processes: processes.clone(),
-        paths: Paths { devices: Default::default(),
+        paths: Paths {
+            devices: Default::default(),
             vmm: "virtax-vmm".into(),
             vmms: directory.path().join("vmm"),
             blocks: directory.path().join("blocks.sock"),
@@ -5249,7 +5262,8 @@ async fn an_oci_machine_is_shut_down_through_init_before_its_vmm_is_stopped() {
         &local,
         Want::Create {
             machine: "m".into(),
-            shape: Shape { served: Vec::new(),
+            shape: Shape {
+                served: Vec::new(),
                 cpus: 1,
                 memory: 64 * MIB,
                 boot: "root".into(),
@@ -5280,7 +5294,8 @@ async fn an_oci_machine_is_shut_down_through_init_before_its_vmm_is_stopped() {
         link: Link::open(link_at, local.clone()),
         memory: Arc::new(FakeMemory::default()),
         processes: processes.clone(),
-        paths: Paths { devices: Default::default(),
+        paths: Paths {
+            devices: Default::default(),
             vmm: "virtax-vmm".into(),
             vmms: directory.path().join("vmm"),
             blocks: directory.path().join("blocks.sock"),
@@ -5408,7 +5423,8 @@ async fn an_efi_machine_stopped_gently_is_given_the_grace_to_power_itself_off() 
         &local,
         Want::Create {
             machine: "m".into(),
-            shape: Shape { served: Vec::new(),
+            shape: Shape {
+                served: Vec::new(),
                 cpus: 1,
                 memory: 64 * MIB,
                 boot: "root".into(),
@@ -5430,7 +5446,8 @@ async fn an_efi_machine_stopped_gently_is_given_the_grace_to_power_itself_off() 
         link: Link::open(link_at, local.clone()),
         memory: Arc::new(FakeMemory::default()),
         processes: processes.clone(),
-        paths: Paths { devices: Default::default(),
+        paths: Paths {
+            devices: Default::default(),
             vmm: "virtax-vmm".into(),
             vmms: directory.path().join("vmm"),
             blocks: directory.path().join("blocks.sock"),
@@ -5557,7 +5574,8 @@ async fn a_machine_shutting_down_holds_up_no_other_machine() {
         &local,
         Want::Create {
             machine: "m".into(),
-            shape: Shape { served: Vec::new(),
+            shape: Shape {
+                served: Vec::new(),
                 cpus: 1,
                 memory: 64 * MIB,
                 boot: "root".into(),
@@ -5588,7 +5606,8 @@ async fn a_machine_shutting_down_holds_up_no_other_machine() {
         link: Link::open(link_at, local.clone()),
         memory: Arc::new(FakeMemory::default()),
         processes: processes.clone(),
-        paths: Paths { devices: Default::default(),
+        paths: Paths {
+            devices: Default::default(),
             vmm: "virtax-vmm".into(),
             vmms: directory.path().join("vmm"),
             blocks: directory.path().join("blocks.sock"),
@@ -5645,7 +5664,8 @@ async fn a_machine_shutting_down_holds_up_no_other_machine() {
         &local,
         Want::Create {
             machine: "n".into(),
-            shape: Shape { served: Vec::new(),
+            shape: Shape {
+                served: Vec::new(),
                 cpus: 1,
                 memory: 64 * MIB,
                 boot: "root".into(),
@@ -5723,7 +5743,8 @@ async fn a_later_stop_without_a_grace_ends_a_machine_init_does_not_shut_down_at_
         &local,
         Want::Create {
             machine: "m".into(),
-            shape: Shape { served: Vec::new(),
+            shape: Shape {
+                served: Vec::new(),
                 cpus: 1,
                 memory: 64 * MIB,
                 boot: "root".into(),
@@ -5754,7 +5775,8 @@ async fn a_later_stop_without_a_grace_ends_a_machine_init_does_not_shut_down_at_
         link: Link::open(link_at, local.clone()),
         memory: Arc::new(FakeMemory::default()),
         processes: processes.clone(),
-        paths: Paths { devices: Default::default(),
+        paths: Paths {
+            devices: Default::default(),
             vmm: "virtax-vmm".into(),
             vmms: directory.path().join("vmm"),
             blocks: directory.path().join("blocks.sock"),
@@ -5870,7 +5892,8 @@ async fn a_later_stop_with_a_shorter_grace_shortens_the_wait_for_init() {
         &local,
         Want::Create {
             machine: "m".into(),
-            shape: Shape { served: Vec::new(),
+            shape: Shape {
+                served: Vec::new(),
                 cpus: 1,
                 memory: 64 * MIB,
                 boot: "root".into(),
@@ -5901,7 +5924,8 @@ async fn a_later_stop_with_a_shorter_grace_shortens_the_wait_for_init() {
         link: Link::open(link_at, local.clone()),
         memory: Arc::new(FakeMemory::default()),
         processes: processes.clone(),
-        paths: Paths { devices: Default::default(),
+        paths: Paths {
+            devices: Default::default(),
             vmm: "virtax-vmm".into(),
             vmms: directory.path().join("vmm"),
             blocks: directory.path().join("blocks.sock"),
@@ -5987,7 +6011,8 @@ async fn every_call_of_another_worker_waiting_is_taken_up_before_the_next_pass()
         link: Link::open(directory.path().join("link.sock"), local.clone()),
         memory: Arc::new(FakeMemory::default()),
         processes: Arc::new(FakeProcesses::default()),
-        paths: Paths { devices: Default::default(),
+        paths: Paths {
+            devices: Default::default(),
             vmm: "virtax-vmm".into(),
             vmms: directory.path().join("vmm"),
             blocks: directory.path().join("blocks.sock"),
@@ -6057,7 +6082,8 @@ async fn a_moving_machine_s_calls_are_taken_up_while_the_work_loop_is_busy() {
         link: Link::open(directory.path().join("link.sock"), local.clone()),
         memory: Arc::new(FakeMemory::default()),
         processes: Arc::new(FakeProcesses::default()),
-        paths: Paths { devices: Default::default(),
+        paths: Paths {
+            devices: Default::default(),
             vmm: "virtax-vmm".into(),
             vmms: directory.path().join("vmm"),
             blocks: directory.path().join("blocks.sock"),
@@ -6138,7 +6164,8 @@ async fn a_moving_machine_s_call_is_refused_once_the_worker_stops() {
         link: Link::open(directory.path().join("link.sock"), local.clone()),
         memory: Arc::new(FakeMemory::default()),
         processes: Arc::new(FakeProcesses::default()),
-        paths: Paths { devices: Default::default(),
+        paths: Paths {
+            devices: Default::default(),
             vmm: "virtax-vmm".into(),
             vmms: directory.path().join("vmm"),
             blocks: directory.path().join("blocks.sock"),
@@ -6219,7 +6246,8 @@ async fn a_worker_expects_only_a_machine_moving_to_it_and_forgets_it_when_the_mo
         &local,
         Want::Create {
             machine: "m".into(),
-            shape: Shape { served: Vec::new(),
+            shape: Shape {
+                served: Vec::new(),
                 cpus: 1,
                 memory: 64 * MIB,
                 boot: "root".into(),
@@ -6254,7 +6282,8 @@ async fn a_worker_expects_only_a_machine_moving_to_it_and_forgets_it_when_the_mo
         link: Link::open(directory.path().join("link.sock"), local.clone()),
         memory: Arc::new(FakeMemory::default()),
         processes: processes.clone(),
-        paths: Paths { devices: Default::default(),
+        paths: Paths {
+            devices: Default::default(),
             vmm: "virtax-vmm".into(),
             vmms: directory.path().join("vmm"),
             blocks: directory.path().join("blocks.sock"),
@@ -6451,7 +6480,8 @@ async fn a_paused_machine_moves_and_is_let_go_once_it_is_paused_there() {
         &local,
         Want::Create {
             machine: "m".into(),
-            shape: Shape { served: Vec::new(),
+            shape: Shape {
+                served: Vec::new(),
                 cpus: 1,
                 memory: 64 * MIB,
                 boot: "root".into(),
@@ -6475,7 +6505,8 @@ async fn a_paused_machine_moves_and_is_let_go_once_it_is_paused_there() {
         link: Link::open(link_at, local.clone()),
         memory: Arc::new(memory.clone()),
         processes: processes.clone(),
-        paths: Paths { devices: Default::default(),
+        paths: Paths {
+            devices: Default::default(),
             vmm: "virtax-vmm".into(),
             vmms: directory.path().join("vmm"),
             blocks: directory.path().join("blocks.sock"),
@@ -6617,7 +6648,8 @@ async fn a_machine_wanted_paused_is_started_paused_and_never_runs() {
         &local,
         Want::Create {
             machine: "m".into(),
-            shape: Shape { served: Vec::new(),
+            shape: Shape {
+                served: Vec::new(),
                 cpus: 1,
                 memory: 64 * MIB,
                 boot: "root".into(),
@@ -6649,7 +6681,8 @@ async fn a_machine_wanted_paused_is_started_paused_and_never_runs() {
         link: Link::open(link_at, local.clone()),
         memory: Arc::new(FakeMemory::default()),
         processes: processes.clone(),
-        paths: Paths { devices: Default::default(),
+        paths: Paths {
+            devices: Default::default(),
             vmm: "virtax-vmm".into(),
             vmms: directory.path().join("vmm"),
             blocks: directory.path().join("blocks.sock"),
@@ -6726,7 +6759,8 @@ async fn a_plain_start_opens_no_held_still_window_and_syncs_nothing_as_one_ends(
         &local,
         Want::Create {
             machine: "m".into(),
-            shape: Shape { served: Vec::new(),
+            shape: Shape {
+                served: Vec::new(),
                 cpus: 1,
                 memory: 64 * MIB,
                 boot: "root".into(),
@@ -6758,7 +6792,8 @@ async fn a_plain_start_opens_no_held_still_window_and_syncs_nothing_as_one_ends(
         link: Link::open(link_at, local.clone()),
         memory: Arc::new(FakeMemory::default()),
         processes: processes.clone(),
-        paths: Paths { devices: Default::default(),
+        paths: Paths {
+            devices: Default::default(),
             vmm: "virtax-vmm".into(),
             vmms: directory.path().join("vmm"),
             blocks: directory.path().join("blocks.sock"),
@@ -6859,7 +6894,8 @@ async fn a_machine_that_writes_much_is_moved_in_rounds_until_one_leaves_little()
         &local,
         Want::Create {
             machine: "m".into(),
-            shape: Shape { served: Vec::new(),
+            shape: Shape {
+                served: Vec::new(),
                 cpus: 1,
                 memory: 64 * MIB,
                 boot: "root".into(),
@@ -6883,7 +6919,8 @@ async fn a_machine_that_writes_much_is_moved_in_rounds_until_one_leaves_little()
         link: Link::open(link_at, local.clone()),
         memory: Arc::new(memory.clone()),
         processes: processes.clone(),
-        paths: Paths { devices: Default::default(),
+        paths: Paths {
+            devices: Default::default(),
             vmm: "virtax-vmm".into(),
             vmms: directory.path().join("vmm"),
             blocks: directory.path().join("blocks.sock"),
@@ -7027,7 +7064,8 @@ async fn a_live_layer_the_state_froze_under_a_running_machine_is_frozen_and_made
         &local,
         Want::Create {
             machine: "m".into(),
-            shape: Shape { served: Vec::new(),
+            shape: Shape {
+                served: Vec::new(),
                 cpus: 1,
                 memory: 64 * MIB,
                 boot: "root".into(),
@@ -7051,7 +7089,8 @@ async fn a_live_layer_the_state_froze_under_a_running_machine_is_frozen_and_made
         link: Link::open(link_at, local.clone()),
         memory: Arc::new(memory.clone()),
         processes: processes.clone(),
-        paths: Paths { devices: Default::default(),
+        paths: Paths {
+            devices: Default::default(),
             vmm: "virtax-vmm".into(),
             vmms: directory.path().join("vmm"),
             blocks: directory.path().join("blocks.sock"),
@@ -7169,7 +7208,8 @@ impl Bench {
             link: Link::open(link_at, local.clone()),
             memory: Arc::new(memory.clone()),
             processes: processes.clone(),
-            paths: Paths { devices: Default::default(),
+            paths: Paths {
+                devices: Default::default(),
                 vmm: "virtax-vmm".into(),
                 vmms: directory.path().join("vmm"),
                 blocks: directory.path().join("blocks.sock"),
@@ -7217,7 +7257,8 @@ impl Bench {
             &self.local,
             Want::Create {
                 machine: machine.into(),
-                shape: Shape { served: Vec::new(),
+                shape: Shape {
+                    served: Vec::new(),
                     cpus: 1,
                     memory: 64 * MIB,
                     boot: "root".into(),
@@ -7557,7 +7598,8 @@ async fn a_layer_of_memory_held_already_from_an_earlier_try_is_brought_again_who
         link: Link::open(link_at, local.clone()),
         memory: Arc::new(memory.clone()),
         processes: Arc::new(FakeProcesses::default()),
-        paths: Paths { devices: Default::default(),
+        paths: Paths {
+            devices: Default::default(),
             vmm: "virtax-vmm".into(),
             vmms: directory.path().join("vmm"),
             blocks: directory.path().join("blocks.sock"),
@@ -8173,7 +8215,8 @@ fn a_move_carries_each_net_with_its_own_scope_and_never_guesses_one() {
     let machine = Machine {
         interrupt_controller: crate::state::InterruptController::GicV3,
         most: None,
-        shape: Shape { served: Vec::new(),
+        shape: Shape {
+            served: Vec::new(),
             cpus: 1,
             memory: 64 * MIB,
             boot: "root".into(),
@@ -9122,7 +9165,8 @@ fn a_point_ready_before_it_is_taken_holds_up_no_freeze_and_no_move() {
         Machine {
             interrupt_controller: crate::state::InterruptController::GicV3,
             most: None,
-            shape: Shape { served: Vec::new(),
+            shape: Shape {
+                served: Vec::new(),
                 cpus: 1,
                 memory: 64 * MIB,
                 boot: "root".into(),
@@ -9165,7 +9209,8 @@ fn a_point_ready_before_it_is_taken_holds_up_no_freeze_and_no_move() {
     let point = |ready: bool| Point {
         of: "m".into(),
         kept: Kept::ForCallers,
-        shape: Shape { served: Vec::new(),
+        shape: Shape {
+            served: Vec::new(),
             cpus: 1,
             memory: 64 * MIB,
             boot: "root".into(),

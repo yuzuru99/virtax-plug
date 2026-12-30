@@ -97,7 +97,9 @@ impl Stage {
     }
 
     fn cuts(&self, how: How) -> impl Iterator<Item = &Outcome> {
-        self.outcomes.iter().filter(move |outcome| outcome.how == how)
+        self.outcomes
+            .iter()
+            .filter(move |outcome| outcome.how == how)
     }
 
     /// Both ways of looking at the same disk, where both were tried: how
@@ -131,9 +133,10 @@ pub struct Report {
 impl Report {
     pub fn new(scenario: &Path, env: &[String]) -> Self {
         Self {
-            scenario: scenario
-                .file_name()
-                .map_or_else(|| "scenario".into(), |name| name.to_string_lossy().into_owned()),
+            scenario: scenario.file_name().map_or_else(
+                || "scenario".into(),
+                |name| name.to_string_lossy().into_owned(),
+            ),
             env: env.to_vec(),
             stages: Vec::new(),
             next: 1,

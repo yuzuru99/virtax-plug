@@ -210,8 +210,14 @@ mod tests {
                 "two.toml",
                 "device = \"gpu\"\ncommand = [\"/a\", \"{fd}\", \"{socket}\"]\n",
             ),
-            ("near.toml", "device = \"gpu\"\ncommand = [\"screen\", \"{fd}\"]\n"),
-            ("odd.toml", "device = \"hat\"\ncommand = [\"/a\", \"{fd}\"]\n"),
+            (
+                "near.toml",
+                "device = \"gpu\"\ncommand = [\"screen\", \"{fd}\"]\n",
+            ),
+            (
+                "odd.toml",
+                "device = \"hat\"\ncommand = [\"/a\", \"{fd}\"]\n",
+            ),
             ("typed.toml", "device = 4\ncomand = [\"/a\", \"{fd}\"]\n"),
         ]);
         assert_eq!(programs.names(), ["files", "screen"]);

@@ -29,7 +29,8 @@ fn start(
         link: Link::open(link_at.to_owned(), local.clone()),
         memory: Arc::new(memory.clone()),
         processes: processes.clone(),
-        paths: Paths { devices: Default::default(),
+        paths: Paths {
+            devices: Default::default(),
             vmm: "virtax-vmm".into(),
             vmms: directory.join("vmm"),
             blocks: directory.join("blocks.sock"),
@@ -159,7 +160,8 @@ async fn moved_after_a_cut_hold(listing: Listing) {
         &local,
         Want::Create {
             machine: "m".into(),
-            shape: Shape { served: Vec::new(),
+            shape: Shape {
+                served: Vec::new(),
                 cpus: 1,
                 memory: 64 * MIB,
                 boot: "root".into(),

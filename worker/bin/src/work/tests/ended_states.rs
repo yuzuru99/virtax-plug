@@ -12,7 +12,8 @@ fn failed_point(state: &mut State) {
         crate::state::Point {
             of: MachineId::from("gone"),
             kept: crate::state::Kept::ForTheMachineAlone,
-            shape: Shape { served: Vec::new(),
+            shape: Shape {
+                served: Vec::new(),
                 cpus: 1,
                 memory: 64 * MIB,
                 boot: "root".into(),

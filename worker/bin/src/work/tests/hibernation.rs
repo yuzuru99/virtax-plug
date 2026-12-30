@@ -883,7 +883,8 @@ impl Staged {
                 at: worker_at.to_string(),
                 kind: cluster::NodeKind::Worker as i32,
                 applies: Some(virtax_cluster::APPLIES),
-                has: Some(virtax_machine::proto::Has { device_programs: Vec::new(),
+                has: Some(virtax_machine::proto::Has {
+                    device_programs: Vec::new(),
                     architecture: virtax_machine::proto::Architecture::X8664 as i32,
                     interrupt_controllers: Vec::new(),
                 }),
@@ -930,7 +931,8 @@ impl Staged {
                     link: Link::open(directory.join("between.sock"), real),
                     memory: Arc::new(memories),
                     processes,
-                    paths: Paths { devices: Default::default(),
+                    paths: Paths {
+                        devices: Default::default(),
                         vmm: "virtax-vmm".into(),
                         vmms: directory.join("vmm"),
                         blocks: directory.join("blocks.sock"),

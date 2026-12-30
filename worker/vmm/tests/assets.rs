@@ -128,7 +128,8 @@ fn machine(memory: u64) -> Machine {
         name: BlockName::from("root"),
         volume: VolumeName::from("virtax-try-root"),
     };
-    Machine { served: Vec::new(),
+    Machine {
+        served: Vec::new(),
         id: MachineId::from("virtax-inside-assets"),
         cpus: 2,
         memory: Bytes(memory),
@@ -149,7 +150,8 @@ fn machine(memory: u64) -> Machine {
 }
 
 fn fittings(command_line: &str, disk: &Path, from: &Path) -> Fittings {
-    Fittings { servers: Default::default(),
+    Fittings {
+        servers: Default::default(),
         interrupt_controller: fitting::InterruptController::GicV3,
         seen: None,
         boot: fitting::Boot::Kernel {

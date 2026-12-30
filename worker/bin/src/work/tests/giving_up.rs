@@ -21,7 +21,8 @@ fn alone(
         link: Link::open(directory.path().join("link.sock"), local.clone()),
         memory: Arc::new(memory.clone()),
         processes: Arc::new(FakeProcesses::default()),
-        paths: Paths { devices: Default::default(),
+        paths: Paths {
+            devices: Default::default(),
             vmm: "virtax-vmm".into(),
             vmms: directory.path().join("vmm"),
             blocks: directory.path().join("blocks.sock"),
@@ -426,7 +427,8 @@ async fn a_layer_a_coming_machine_needs_is_not_forgotten_while_its_regions_are_m
                 Machine {
                     interrupt_controller: crate::state::InterruptController::GicV3,
                     most: None,
-                    shape: Shape { served: Vec::new(),
+                    shape: Shape {
+                        served: Vec::new(),
                         cpus: 1,
                         memory: 4096,
                         boot: "root".into(),

@@ -34,7 +34,8 @@ fn worker(state: &mut State, total: u64, in_use: u64, away: bool) {
                 at: String::from("10.0.0.9"),
                 kind: proto::NodeKind::Worker as i32,
                 applies: Some(crate::APPLIES),
-                has: Some(virtax_machine::proto::Has { device_programs: Vec::new(),
+                has: Some(virtax_machine::proto::Has {
+                    device_programs: Vec::new(),
                     architecture: virtax_machine::proto::Architecture::X8664 as i32,
                     interrupt_controllers: Vec::new(),
                 }),
@@ -123,7 +124,8 @@ fn machine(state: &mut State, id: &str, memory: u64, from: Option<&str>) {
 }
 
 fn need(memory: u64, under: Under) -> Need {
-    Need { programs: Default::default(),
+    Need {
+        programs: Default::default(),
         cpus: 1,
         memory,
         reach: Reach::Anywhere,
@@ -435,7 +437,8 @@ fn a_machine_moving_counts_what_is_under_it_on_both_workers() {
                 at: String::from("10.0.0.10"),
                 kind: proto::NodeKind::Worker as i32,
                 applies: Some(crate::APPLIES),
-                has: Some(virtax_machine::proto::Has { device_programs: Vec::new(),
+                has: Some(virtax_machine::proto::Has {
+                    device_programs: Vec::new(),
                     architecture: virtax_machine::proto::Architecture::X8664 as i32,
                     interrupt_controllers: Vec::new(),
                 }),

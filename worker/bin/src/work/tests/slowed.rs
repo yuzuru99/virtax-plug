@@ -21,7 +21,8 @@ pub(super) async fn served(
         link: Link::open(directory.join("link.sock"), local.clone()),
         memory: Arc::new(FakeMemory::default()),
         processes: processes.clone(),
-        paths: Paths { devices: Default::default(),
+        paths: Paths {
+            devices: Default::default(),
             vmm: "virtax-vmm".into(),
             vmms: directory.join("vmm"),
             blocks: directory.join("blocks.sock"),
@@ -190,7 +191,8 @@ async fn a_worker_counts_on_the_rest_of_its_switches_after_it_starts_again() {
         link: Link::open(directory.path().join("link.sock"), local.clone()),
         memory: Arc::new(FakeMemory::default()),
         processes: Arc::new(FakeProcesses::default()),
-        paths: Paths { devices: Default::default(),
+        paths: Paths {
+            devices: Default::default(),
             vmm: "virtax-vmm".into(),
             vmms: directory.path().join("vmm"),
             blocks: directory.path().join("blocks.sock"),

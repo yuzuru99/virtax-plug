@@ -1014,11 +1014,16 @@ pub enum DeviceKind {
 pub struct Plug {
     #[arg(help = "the machine", add = completion::thing(Thing::Machine))]
     pub machine: String,
-    #[arg(value_enum, help = "block, for a disk; net; or served, for a device a program on the worker serves")]
+    #[arg(
+        value_enum,
+        help = "block, for a disk; net; or served, for a device a program on the worker serves"
+    )]
     pub kind: DeviceKind,
     #[arg(help = "the name the machine knows the device by, such as data or eth1")]
     pub name: String,
-    #[arg(help = "the disk, for a block; the network, for a net; or the program, for a served device")]
+    #[arg(
+        help = "the disk, for a block; the network, for a net; or the program, for a served device"
+    )]
     pub thing: String,
     #[arg(
         long,

@@ -61,8 +61,8 @@ use std::time::Duration;
 
 use anyhow::Context;
 pub use machine::{Machine, Ticket};
-pub use vm_memory;
 pub use session::Waker;
+pub use vm_memory;
 
 /// A device, as its program has it. Every call comes from one thread, one at
 /// a time, and none comes while the machine is held.
@@ -126,9 +126,7 @@ pub fn serve(device: impl Device) -> anyhow::Result<()> {
 
 /// As [`serve`], for a device that is made with a [`Waker`]: what another
 /// thread of the program, such as a server of its own, wakes it by.
-pub fn serve_with<D: Device>(
-    make: impl FnOnce(Waker) -> anyhow::Result<D>,
-) -> anyhow::Result<()> {
+pub fn serve_with<D: Device>(make: impl FnOnce(Waker) -> anyhow::Result<D>) -> anyhow::Result<()> {
     serve_on(session()?, make)
 }
 
@@ -169,7 +167,6 @@ fn session() -> anyhow::Result<UnixStream> {
     }
     let path = argument("--socket").context("the command line has neither --fd nor --socket")?;
     let _ = std::fs::remove_file(&path);
-    let listener =
-        UnixListener::bind(&path).with_context(|| format!("cannot listen at {path}"))?;
+    let listener = UnixListener::bind(&path).with_context(|| format!("cannot listen at {path}"))?;
     Ok(listener.accept()?.0)
 }

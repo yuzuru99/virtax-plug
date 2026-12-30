@@ -106,7 +106,8 @@ async fn begin(vm: &Vm) -> Result<String, String> {
 }
 
 fn machine() -> Machine {
-    Machine { served: Vec::new(),
+    Machine {
+        served: Vec::new(),
         id: MachineId::from("virtax-across"),
         cpus: 2,
         memory: Bytes(SIZE),
@@ -130,7 +131,8 @@ fn machine() -> Machine {
 }
 
 fn fittings(work: &Path, assets: &str, library: &str) -> Fittings {
-    Fittings { servers: Default::default(),
+    Fittings {
+        servers: Default::default(),
         interrupt_controller: fitting::InterruptController::GicV3,
         boot: fitting::Boot::Kernel {
             kernel: wanted("VIRTAX_TRY_KERNEL").into(),

@@ -26,7 +26,8 @@ fn a_node_s_build_is_kept_on_its_member_or_with_the_control_nodes() {
                 at: String::from("10.0.0.1"),
                 kind: proto::NodeKind::Worker as i32,
                 applies: None,
-                has: Some(virtax_machine::proto::Has { device_programs: Vec::new(),
+                has: Some(virtax_machine::proto::Has {
+                    device_programs: Vec::new(),
                     architecture: virtax_machine::proto::Architecture::X8664 as i32,
                     interrupt_controllers: Vec::new(),
                 }),
@@ -75,7 +76,8 @@ fn what_a_node_s_build_applies_is_kept_beside_its_build() {
                 at: String::from("10.0.0.1"),
                 kind: proto::NodeKind::Worker as i32,
                 applies: None,
-                has: Some(virtax_machine::proto::Has { device_programs: Vec::new(),
+                has: Some(virtax_machine::proto::Has {
+                    device_programs: Vec::new(),
                     architecture: virtax_machine::proto::Architecture::X8664 as i32,
                     interrupt_controllers: Vec::new(),
                 }),
@@ -113,7 +115,8 @@ fn a_node_given_another_build_that_says_nothing_of_rules_applies_nothing_known()
                 at: String::from("10.0.0.1"),
                 kind: proto::NodeKind::Worker as i32,
                 applies: None,
-                has: Some(virtax_machine::proto::Has { device_programs: Vec::new(),
+                has: Some(virtax_machine::proto::Has {
+                    device_programs: Vec::new(),
                     architecture: virtax_machine::proto::Architecture::X8664 as i32,
                     interrupt_controllers: Vec::new(),
                 }),

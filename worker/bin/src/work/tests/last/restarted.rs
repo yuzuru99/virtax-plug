@@ -77,7 +77,8 @@ async fn restart(coming: &mut Coming, before_start: impl FnOnce(&Coming)) -> Res
         link: Link::open(link, coming.local.clone()),
         memory: Arc::new(coming.memory.clone()),
         processes: coming.processes.clone(),
-        paths: Paths { devices: Default::default(),
+        paths: Paths {
+            devices: Default::default(),
             vmm: "virtax-vmm".into(),
             vmms: directory.join("vmm"),
             blocks: directory.join("blocks.sock"),

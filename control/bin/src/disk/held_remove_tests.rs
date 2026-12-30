@@ -59,7 +59,8 @@ fn unplugged_and_held() -> Vec<Change> {
             at: String::from("10.0.0.1"),
             kind: proto::NodeKind::Worker as i32,
             applies: Some(virtax_cluster::APPLIES),
-            has: Some(model::Has { device_programs: Vec::new(),
+            has: Some(model::Has {
+                device_programs: Vec::new(),
                 architecture: model::Architecture::X8664 as i32,
                 interrupt_controllers: Vec::new(),
             }),

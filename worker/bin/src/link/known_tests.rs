@@ -6,7 +6,8 @@ fn point(of: &str, kept_in_pool: bool) -> Point {
     Point {
         of: MachineId::from(of),
         kept: Kept::ForCallers,
-        shape: Shape { served: Vec::new(),
+        shape: Shape {
+            served: Vec::new(),
             cpus: 1,
             memory: 64 << 20,
             boot: "root".into(),

@@ -115,7 +115,8 @@ async fn stand_in(control: &str, name: &str, at: &str, arch: &str, to: &str) -> 
     // when not set.
     let v3 = model::InterruptController::GicV3 as i32;
     let v2 = model::InterruptController::GicV2 as i32;
-    let has = model::Has { device_programs: Vec::new(),
+    let has = model::Has {
+        device_programs: Vec::new(),
         architecture: architecture(arch)? as i32,
         interrupt_controllers: match std::env::var("GIC").as_deref() {
             Ok("v2") => vec![v2],

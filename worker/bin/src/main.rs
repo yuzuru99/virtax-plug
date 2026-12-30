@@ -1103,14 +1103,13 @@ async fn serve<C: cluster::Cluster>(
         );
         tokio::spawn(virtax_program::serve_tcp_watched(
             virtax_program::server()
-                .add_service(
-                    peers_layer.layer(tonic::service::interceptor::InterceptedService::new(
+                .add_service(peers_layer.layer(
+                    tonic::service::interceptor::InterceptedService::new(
                         // The last of a moving machine carries its state.
-                        WorkersServer::new(peers)
-                            .max_decoding_message_size(virtax_vmm::MOST_SAVED),
+                        WorkersServer::new(peers).max_decoding_message_size(virtax_vmm::MOST_SAVED),
                         proof.check(),
-                    )),
-                )
+                    ),
+                ))
                 .add_service(reach_layer.layer(reach::reach(
                     sockets.clone(),
                     landing.clone(),

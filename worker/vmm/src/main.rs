@@ -105,11 +105,13 @@ async fn run(
         })
     };
     let served = virtax_program::serve_unix(
-        Server::builder().add_service(layer.layer(virtax_program::passed::CutIsFailure(
-            VmmServer::new(orders.clone())
-                .max_decoding_message_size(virtax_vmm::MOST_SAVED)
-                .max_encoding_message_size(virtax_vmm::MOST_SAVED),
-        ))),
+        Server::builder().add_service(
+            layer.layer(virtax_program::passed::CutIsFailure(
+                VmmServer::new(orders.clone())
+                    .max_decoding_message_size(virtax_vmm::MOST_SAVED)
+                    .max_encoding_message_size(virtax_vmm::MOST_SAVED),
+            )),
+        ),
         &flags.orders,
         stop.clone(),
     )

@@ -57,7 +57,8 @@ async fn brings_a_machine_up_and_follows_its_console() {
         .unwrap()
         .into_inner();
     vmm.take(TakeRequest {
-        machine: Some(machine::Machine { served: Vec::new(),
+        machine: Some(machine::Machine {
+            served: Vec::new(),
             id: "virtax-ssh".into(),
             cpus,
             memory,
@@ -75,7 +76,8 @@ async fn brings_a_machine_up_and_follows_its_console() {
                 address: address.clone(),
             }],
         }),
-        fittings: Some(Fittings { servers: Default::default(),
+        fittings: Some(Fittings {
+            servers: Default::default(),
             interrupt_controller: virtax_vmm::proto::saved::InterruptController::GicV3.into(),
             seen: None,
             boot: Some(fittings::Boot::Kernel(KernelBoot {
