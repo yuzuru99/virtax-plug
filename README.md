@@ -24,7 +24,7 @@ What it found in the two is known. SQLite's documentation [offers `EXTRA`](https
 
 ## A device
 
-This is all of a device, and it forks, hibernates and moves:
+This is all of a device, and it forks, hibernates and moves with its machine:
 
 ```rust
 use virtax_device::{Device, Machine, Ticket};
@@ -62,6 +62,19 @@ A `Ticket` is a request that is not answered. It is a number, so a device can ke
 
 A capture does not wait for a request. With one under way that takes ten seconds, a machine was held for 3.1 ms at the median and 7.0 ms at worst, over 25 captures.
 
+Neither does a move. This write takes eight seconds. It began on one server and was answered on another:
+
+```console
+$ fickle tell writer odd delay 8000
+$ vx machine exec writer -- dd if=/dev/zero of=/dev/vdb bs=4k count=1 oflag=direct &
+  the disk on worker-0:  its time 4.3 s   writes under way: 1   answered: 0
+$ vx machine move writer --to worker-1 --wait
+The machine writer is on worker-1.
+  the disk on worker-1:  its time 5.1 s   writes under way: 1   answered: 0
+  the disk on worker-1:  its time 11.8 s   writes under way: 0   answered: 1
+4096 bytes (4.1 kB, 4.0 KiB) copied, 8.00726 s, 0.5 kB/s
+```
+
 A worker lists the programs it has, one file each. `/etc/virtax/devices/fickle.toml`:
 
 ```toml
@@ -76,7 +89,16 @@ vx machine create DISK --device odd=fickle
 vx machine plug MACHINE served odd fickle
 ```
 
-The session between the two is vhost-user, so a program does not have to be written for Plug or in Rust.
+## A device nobody wrote for this
+
+The session between the monitor and a program is vhost-user, so the program does not have to be written for Plug. Virtax has no shared directories. With [virtiofsd](https://gitlab.com/virtio-fs/virtiofsd) as it is published (1.15.0), and this file, it has:
+
+```toml
+device = "fs"
+command = ["/usr/local/bin/virtiofsd", "--socket-path={socket}", "--shared-dir", "/srv/shared", "--tag", "shared", "--sandbox", "none"]
+```
+
+A machine that was appending to a file there was captured and forked, and both went on appending to the file they had open. It was hibernated, its virtiofsd ended with it, and after it woke it wrote on where it had been.
 
 ## powercut
 
@@ -138,6 +160,15 @@ Both ways of looking are run against each other with `--how both`: 154 disks wer
 $ ledger --base DISK --forks 60 --seed 7
 108 machines of 48 families, up to 4 forks deep, in 213.8 s
 5738399 requests were made and answered; 1859 of them were under way in a capture, 32 at most in one
+0 wrong
+```
+
+The same machine was then moved between two servers while it ran, a hundred times:
+
+```console
+$ ledger --base DISK --moves 100 --between worker-0 worker-1 --requests 900000
+100 moves between worker-0 and worker-1 in 116.8 s, with 31 requests under way at one
+900000 requests were made and answered
 0 wrong
 ```
 
@@ -213,7 +244,7 @@ Virtax's own suite passes with the change: 291 tests of the monitor and 104 that
 
 - A program's state is at most 32 MiB, and it is copied while the machine is held: about 3.5 ms for each MiB (105 ms for 28 MiB).
 - A program not made with `virtax-device` finishes what it took before it gives its state, as vhost-user says it must. It forks, but not in the middle of a request.
-- A move between two servers with a request under way takes the same path as a fork, and has not been tried on two servers yet.
+- At a move the machine stands still for as long as it takes to send that state too: 17 to 23 ms with a device that has little to say, as without one, and about 290 ms with 16 MiB.
 - x86-64 only so far. Nothing in it is of one architecture, but it ran on no other.
 
 ## License
