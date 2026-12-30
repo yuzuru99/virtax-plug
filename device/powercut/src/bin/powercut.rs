@@ -13,22 +13,19 @@
 //! the program is told no, does what it does then, and only after it is done
 //! does its power go.
 
-mod ends;
-mod lab;
-mod report;
-
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use anyhow::Context;
 use clap::{Parser, ValueEnum};
-use lab::{Guest, Lab, Told};
-use report::{How, Outcome, Report, Stage};
 use tokio::sync::Semaphore;
 use tokio::sync::mpsc::{UnboundedReceiver, unbounded_channel};
 use tokio::task::JoinSet;
 use virtax::{Client, DiskId, PointId};
+use virtax_powercut::ends;
+use virtax_powercut::lab::{Guest, Lab, Told};
+use virtax_powercut::report::{How, Outcome, Report, Stage};
 
 /// How long the program under test is given to come to its next flush, or to
 /// its end.

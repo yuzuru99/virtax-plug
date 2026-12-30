@@ -12,7 +12,9 @@
 //!
 //! What it is told, a line at a time, each answered with what it is now:
 //!
-//! - `delay MS`: a write is answered this much later.
+//! - `delay MS`, `delay MS MS`: each read and write is answered this much
+//!   later, or some time between the two, so that they end in another order
+//!   than they came.
 //! - `hold WHAT`: `writes`, `flushes`, `all` or `nothing` is kept unanswered.
 //! - `go`, `go error`, `go lost`: what is kept is answered: done, failed, or
 //!   failed with what the cache held gone, as a disk that reset itself has it.
@@ -29,7 +31,7 @@
 //! - `writes`: where each write that is not certain goes, and its size.
 //! - `state`.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, VecDeque};
 use std::sync::Arc;
 use std::sync::mpsc::Receiver;
 use std::time::Duration;
@@ -50,6 +52,10 @@ const READ: u32 = 0;
 const WRITE: u32 = 1;
 const FLUSH: u32 = 4;
 const GET_ID: u32 = 8;
+
+/// How much the cache holds: what comes past it pushes the oldest out, onto
+/// the medium.
+const CACHE: usize = 8 << 20;
 
 const OK: u8 = 0;
 const FAILED: u8 = 1;
@@ -121,7 +127,7 @@ struct Holds {
     flushes: bool,
 }
 
-fn put_writes(out: &mut Out, writes: &[Uncertain]) {
+fn put_writes<'a>(out: &mut Out, writes: impl ExactSizeIterator<Item = &'a Uncertain>) {
     out.u32(writes.len() as u32);
     for write in writes {
         out.u64(write.number).u64(write.at).bytes(&write.bytes);
@@ -171,13 +177,19 @@ struct Fickle {
     medium: Pages,
     /// The medium with the cache over it: what a read finds.
     seen: Pages,
-    cache: Vec<Uncertain>,
-    delay: Duration,
+    cache: VecDeque<Uncertain>,
+    /// The bytes in the cache.
+    cached: usize,
+    delay: [Duration; 2],
+    dice: Dice,
     holds: Holds,
     kept: Vec<Kept>,
     /// The power is gone: nothing is answered until a reset.
     dark: bool,
     done: [u64; 3],
+    read: u64,
+    /// The bytes read and written.
+    bytes: [u64; 2],
     /// How often this program's machine was held and went on, and for how
     /// long the last time.
     held: (u64, Duration),
@@ -311,6 +323,7 @@ impl Fickle {
             _ if end != End::Done => {
                 if end == End::Lost && asked.kind == FLUSH {
                     self.cache.retain(|write| write.number > after);
+                    self.cached = self.cache.iter().map(|write| write.bytes.len()).sum();
                     self.look();
                 }
                 FAILED
@@ -319,25 +332,31 @@ impl Fickle {
                 let mut bytes = vec![0; asked.size];
                 self.seen.read(asked.at, &mut bytes);
                 given = machine.write(ticket, 0, &bytes);
+                self.read += 1;
+                self.bytes[0] += bytes.len() as u64;
                 OK
             }
             WRITE if fits => {
                 let bytes = machine.read(ticket, 16, usize::MAX);
                 self.seen.write(asked.at, &bytes);
                 self.done[0] += 1;
-                self.cache.push(Uncertain {
+                self.bytes[1] += bytes.len() as u64;
+                self.cached += bytes.len();
+                self.cache.push_back(Uncertain {
                     number: self.done[0],
                     at: asked.at,
                     bytes,
                 });
+                while self.cached > CACHE {
+                    self.settle_oldest();
+                }
                 OK
             }
             FLUSH => {
                 // What was answered before the flush came, and no more: a write
                 // made while it was under way is as uncertain as before.
-                let certain = self.cache.partition_point(|write| write.number <= after);
-                for write in self.cache.drain(..certain) {
-                    self.medium.write(write.at, &write.bytes);
+                while self.cache.front().is_some_and(|write| write.number <= after) {
+                    self.settle_oldest();
                 }
                 self.done[1] += 1;
                 OK
@@ -372,6 +391,14 @@ impl Fickle {
         }
     }
 
+    /// Puts the oldest write of the cache on the medium for certain.
+    fn settle_oldest(&mut self) {
+        if let Some(write) = self.cache.pop_front() {
+            self.cached -= write.bytes.len();
+            self.medium.write(write.at, &write.bytes);
+        }
+    }
+
     /// What a read finds, told from what the medium and the cache hold.
     fn look(&mut self) {
         self.seen = self.medium.clone();
@@ -398,6 +425,7 @@ impl Fickle {
         let uncertain = self.uncertain(machine);
         left.on(&mut self.medium, &uncertain);
         self.cache.clear();
+        self.cached = 0;
         self.look();
         self.dark = true;
     }
@@ -405,7 +433,7 @@ impl Fickle {
     fn dump(&self, machine: &Machine, path: &str) -> anyhow::Result<()> {
         let mut out = Out::default();
         out.u64(self.size);
-        put_writes(&mut out, &self.uncertain(machine));
+        put_writes(&mut out, self.uncertain(machine).iter());
         put_pages(&mut out, &self.medium);
         std::fs::write(path, out.0).with_context(|| format!("cannot write {path}"))
     }
@@ -424,6 +452,7 @@ impl Fickle {
         worn.done()?;
         left.on(&mut self.medium, &uncertain);
         self.cache.clear();
+        self.cached = 0;
         self.look();
         Ok(())
     }
@@ -432,8 +461,14 @@ impl Fickle {
         let words: Vec<&str> = line.split_whitespace().collect();
         match words.as_slice() {
             ["state" | "writes"] => {}
-            ["delay", ms] => {
-                self.delay = Duration::from_millis(number(ms)?);
+            ["delay", least, most @ ..] => {
+                let least = Duration::from_millis(number(least)?);
+                let most = match most {
+                    [] => least,
+                    [most] => Duration::from_millis(number(most)?).max(least),
+                    _ => return Err("delay says one time or two".into()),
+                };
+                self.delay = [least, most];
             }
             ["hold", what] => {
                 self.holds = match *what {
@@ -500,13 +535,17 @@ impl Fickle {
                 .count()
         };
         format!(
-            "{{\"now\": {:.6}, \"dark\": {}, \"uncertain\": {}, \"cached\": {}, \"writes_under_way\": {}, \"flushes_under_way\": {}, \"written\": {}, \"flushed\": {}, \"failed\": {}, \"pages\": {}, \"held\": {}, \"held_ms\": {:.3}}}",
+            "{{\"now\": {:.6}, \"dark\": {}, \"uncertain\": {}, \"cached\": {}, \"writes_under_way\": {}, \"flushes_under_way\": {}, \"under_way\": {}, \"read\": {}, \"read_bytes\": {}, \"written_bytes\": {}, \"written\": {}, \"flushed\": {}, \"failed\": {}, \"pages\": {}, \"held\": {}, \"held_ms\": {:.3}}}",
             machine.now().as_secs_f64(),
             self.dark,
             self.cache.len() + under(WRITE),
             self.cache.len(),
             under(WRITE),
             under(FLUSH),
+            self.kept.len(),
+            self.read,
+            self.bytes[0],
+            self.bytes[1],
             self.done[0],
             self.done[1],
             self.done[2],
@@ -545,7 +584,12 @@ impl Device for Fickle {
             };
         let due = match kind {
             _ if held => None,
-            Some(WRITE) if !self.delay.is_zero() => Some(machine.now() + self.delay),
+            Some(READ | WRITE) if !self.delay[1].is_zero() => {
+                let [least, most] = self.delay;
+                let more = (most - least).as_nanos() as u64;
+                let more = self.dice.next().checked_rem(more).unwrap_or(0);
+                Some(machine.now() + least + Duration::from_nanos(more))
+            }
             _ => return self.answer(machine, ticket, self.done[0], End::Done),
         };
         self.kept.push(Kept {
@@ -577,16 +621,21 @@ impl Device for Fickle {
     fn save(&self) -> Vec<u8> {
         let mut out = Out::default();
         out.u64(self.size)
-            .u64(u64::try_from(self.delay.as_nanos()).unwrap_or(u64::MAX))
+            .u64(self.delay[0].as_nanos() as u64)
+            .u64(self.delay[1].as_nanos() as u64)
             .u32(
                 u32::from(self.holds.writes)
                     | u32::from(self.holds.flushes) << 1
                     | u32::from(self.dark) << 2,
-            );
+            )
+            .u64(self.dice.0);
         for done in self.done {
             out.u64(done);
         }
-        out.u32(self.kept.len() as u32);
+        out.u64(self.read)
+            .u64(self.bytes[0])
+            .u64(self.bytes[1])
+            .u32(self.kept.len() as u32);
         for kept in &self.kept {
             out.u32(kept.ticket.0)
                 .u64(kept.due.map_or(u64::MAX, |due| {
@@ -594,7 +643,7 @@ impl Device for Fickle {
                 }))
                 .u64(kept.after);
         }
-        put_writes(&mut out, &self.cache);
+        put_writes(&mut out, self.cache.iter());
         put_pages(&mut out, &self.medium);
         out.0
     }
@@ -602,16 +651,22 @@ impl Device for Fickle {
     fn load(&mut self, state: &[u8]) -> anyhow::Result<()> {
         let mut state = In(state);
         self.size = state.u64()?;
-        self.delay = Duration::from_nanos(state.u64()?);
+        self.delay = [
+            Duration::from_nanos(state.u64()?),
+            Duration::from_nanos(state.u64()?),
+        ];
         let flags = state.u32()?;
         self.holds = Holds {
             writes: flags & 1 != 0,
             flushes: flags & 2 != 0,
         };
         self.dark = flags & 4 != 0;
+        self.dice = Dice(state.u64()?);
         for done in &mut self.done {
             *done = state.u64()?;
         }
+        self.read = state.u64()?;
+        self.bytes = [state.u64()?, state.u64()?];
         self.kept = (0..state.u32()?)
             .map(|_| {
                 Ok(Kept {
@@ -623,7 +678,8 @@ impl Device for Fickle {
                 })
             })
             .collect::<anyhow::Result<_>>()?;
-        self.cache = take_writes(&mut state)?;
+        self.cache = take_writes(&mut state)?.into();
+        self.cached = self.cache.iter().map(|write| write.bytes.len()).sum();
         self.medium = take_pages(&mut state)?;
         self.look();
         state.done()
@@ -651,8 +707,10 @@ fn main() -> anyhow::Result<()> {
             size: mib << 20,
             medium: Pages::default(),
             seen: Pages::default(),
-            cache: Vec::new(),
-            delay: Duration::ZERO,
+            cache: VecDeque::new(),
+            cached: 0,
+            delay: [Duration::ZERO; 2],
+            dice: Dice(1),
             holds: Holds {
                 writes: false,
                 flushes: false,
@@ -660,6 +718,8 @@ fn main() -> anyhow::Result<()> {
             kept: Vec::new(),
             dark: false,
             done: [0; 3],
+            read: 0,
+            bytes: [0; 2],
             held: (0, Duration::ZERO),
             told,
             _listening: listening,

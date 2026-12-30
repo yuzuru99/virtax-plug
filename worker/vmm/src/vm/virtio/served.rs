@@ -584,6 +584,10 @@ fn pipe() -> anyhow::Result<(OwnedFd, OwnedFd)> {
     if made < 0 {
         return Err(std::io::Error::last_os_error()).context("cannot make a pipe");
     }
+    // A state of some mebibytes goes through in fewer turns, and its machine
+    // is held for less: one the kernel does not make larger goes as it is.
+    // SAFETY: fcntl takes the pipe's own descriptor and a plain number.
+    unsafe { libc::fcntl(ends[1], libc::F_SETPIPE_SZ, 1 << 20) };
     // SAFETY: both descriptors were just made and are owned by nothing else.
     Ok(unsafe { (OwnedFd::from_raw_fd(ends[0]), OwnedFd::from_raw_fd(ends[1])) })
 }
@@ -615,7 +619,7 @@ fn ready(file: &File, events: i16, until: Instant) -> anyhow::Result<()> {
 fn read_whole(mut from: &File) -> anyhow::Result<Vec<u8>> {
     let until = Instant::now() + PATIENCE;
     let mut state = Vec::new();
-    let mut part = vec![0; 64 << 10];
+    let mut part = vec![0; 1 << 20];
     loop {
         ready(from, libc::POLLIN, until)?;
         match from.read(&mut part)? {

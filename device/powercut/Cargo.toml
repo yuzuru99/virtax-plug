@@ -7,10 +7,6 @@ rust-version.workspace = true
 publish.workspace = true
 license = "Apache-2.0"
 
-[[bin]]
-name = "powercut"
-path = "src/main.rs"
-
 [dependencies]
 anyhow.workspace = true
 clap.workspace = true
