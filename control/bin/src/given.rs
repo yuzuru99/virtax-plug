@@ -32,6 +32,15 @@ fn filled(value: &str, field: &Field) -> Result<(), Status> {
     }
 }
 
+fn served_name(name: &str) -> Result<(), Status> {
+    match virtax_cluster::apply::served_name(name) {
+        true => Ok(()),
+        false => Err(Status::invalid_argument(format!(
+            "{name:?} is no name for a device that a program serves: letters, digits, hyphens and underscores, 63 at most"
+        ))),
+    }
+}
+
 fn bytes_filled(value: &[u8], field: &Field) -> Result<(), Status> {
     match value.is_empty() {
         true => Err(not_given(field)),
@@ -196,6 +205,7 @@ fn device(device: &Device, field: &Field) -> Result<(), Status> {
         device::Kind::Served(served) => {
             let at = field.then("served");
             filled(&served.name, &at.then("name"))?;
+            served_name(&served.name)?;
             filled(&served.by, &at.then("by"))
         }
     }

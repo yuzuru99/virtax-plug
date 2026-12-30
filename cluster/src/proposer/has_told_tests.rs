@@ -64,6 +64,22 @@ fn what_a_node_has_is_told_from_the_eighth_rules_and_only_when_it_differs() {
 }
 
 #[test]
+fn device_programs_are_told_from_the_fifteenth_rules() {
+    let with = |programs: &[&str]| Has {
+        device_programs: programs.iter().map(|program| (*program).into()).collect(),
+        ..ARM
+    };
+    let told = |state: &State| has_told(state, "w-1", Some(with(&["odd"])))?.has;
+    let mut below = state(14);
+    assert_eq!(told(&below), Some(with(&[])));
+    let _ = below.update::<Members, ()>(&String::from("w-1"), |member| {
+        member.has = Some(with(&[]));
+    });
+    assert_eq!(told(&below), None, "nothing else is new in it");
+    assert_eq!(told(&state(15)), Some(with(&["odd"])));
+}
+
+#[test]
 fn an_arm64_worker_says_it_is_held_up_until_the_cluster_applies_the_eighth_rules() {
     assert_eq!(
         crate::held_for_architecture(&state(7), "w-1", ARM).as_deref(),

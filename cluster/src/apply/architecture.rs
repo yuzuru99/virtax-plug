@@ -252,13 +252,23 @@ pub fn machine_needs(
     })
 }
 
+/// Leaves of `has` what `rules` know: a build that applies none after the
+/// fourteenth has no place for the device programs, and would hold another
+/// state than one that has.
+pub fn known_by(rules: u32, has: &mut Has) {
+    if !crate::rules::fifteenth_number(rules) {
+        has.device_programs.clear();
+    }
+}
+
 /// What a node said its host has: a member's, a worker's or an ingress
 /// node's, or a control node's. From the eighth rules; a node the cluster
 /// does not know is refused.
 pub fn has_said(state: &mut State, said: proto::HasSaid) -> Applied {
-    let Some(has) = said.has else {
+    let Some(mut has) = said.has else {
         return Err(malformed("what the node's host has"));
     };
+    known_by(crate::rules_of(state), &mut has);
     if let Ok(member) = super::member_at(state, &said.node) {
         let unsaid = member.held.as_deref() == Some(crate::HAS_UNSAID);
         if member.has.as_ref() != Some(&has) || unsaid {

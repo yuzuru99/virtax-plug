@@ -3282,10 +3282,22 @@ fn placed_device(
         }
         Some(proto::new_device::Kind::Served(served)) if crate::rules::fifteenth(state) => {
             given(&served.by, "the device's program")?;
+            if !served_name(&served.name) {
+                return Err(malformed("the device's name"));
+            }
             Ok(model::device::Kind::Served(served))
         }
         Some(proto::new_device::Kind::Served(_)) | None => Err(malformed("the device's kind")),
     }
+}
+
+/// Whether a device that a program serves may have this name: the program is
+/// told it on its worker, and may make a path of it.
+pub fn served_name(name: &str) -> bool {
+    (1..=63).contains(&name.len())
+        && name
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || byte == b'-' || byte == b'_')
 }
 
 fn secret_exists(state: &State, secret: &model::SecretRef) -> Result<(), Refusal> {

@@ -97,6 +97,38 @@ fn below_the_fifteenth_no_machine_has_a_served_device() {
 }
 
 #[test]
+fn a_served_device_has_a_name_that_is_no_path() {
+    let mut state = at(15);
+    worker_with(&mut state, "w-1", &["odd"]);
+    let long = "a".repeat(64);
+    for (number, name) in ["", ".", "..", "../../storage/link", "a/b", "a b", &long]
+        .into_iter()
+        .enumerate()
+    {
+        let devices = vec![served(name, "odd")];
+        refused(&made(&mut state, &format!("m-{number}"), devices, ""));
+    }
+    for (number, name) in ["disk", "disk-0", "Disk_0", &long[1..]]
+        .into_iter()
+        .enumerate()
+    {
+        let devices = vec![served(name, "odd")];
+        done::<proto::Placed>(&made(&mut state, &format!("n-{number}"), devices, ""));
+    }
+}
+
+#[test]
+fn below_the_fifteenth_the_state_has_no_device_program() {
+    for (rules, kept) in [(14, 0), (15, 1)] {
+        let mut state = at(rules);
+        worker_with(&mut state, "w-1", &["odd"]);
+        let members = state.table::<crate::state::Members>();
+        let has = members.get(&String::from("w-1")).unwrap().has.clone();
+        assert_eq!(has.unwrap().device_programs.len(), kept, "rules {rules}");
+    }
+}
+
+#[test]
 fn a_machine_is_placed_where_every_program_of_its_devices_is() {
     let mut state = at(15);
     worker_with(&mut state, "w-none", &[]);
