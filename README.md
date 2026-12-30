@@ -239,7 +239,7 @@ You need one Linux server that you can spare, with KVM and a kernel of 6.17 or l
 version = "0.1.26"
 ```
 
-A newer release does not do: it keeps the cluster's state by other rules, and `device/install` refuses it. Then, on the server, from this repository:
+A newer release does not do: it keeps the cluster's state by other rules, and `device/install` refuses it. Then, on the server, with `VIRTAX_API` and `VIRTAX_API_KEY` set as in the last step of that page, from this repository:
 
 ```sh
 ./setup --release                    # Rust, and the other build tools Virtax needs
