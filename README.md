@@ -2,6 +2,10 @@
 
 **Devices for [Virtax](README.virtax.md) machines that you write as an ordinary program, and that fork with their machine in the middle of a request.**
 
+[![A snowy village of 64 houses, 31 of them broken: 64 forks of one machine, each after its own power cut](device/video.jpg)](https://youtu.be/tgJgW_Pin8U)
+
+[Watch it in 71 seconds](https://youtu.be/tgJgW_Pin8U): one house is one machine, one lit window is one write that reached the disk.
+
 Virtax captures a running machine and starts any number of forks from it. That works because everything in the machine is Virtax's own: a disk and a network card, whose requests are finished before the capture is. Plug adds a third kind of device: a program of yours on the worker. The machine sees a virtio device and drives it with the driver its kernel already has. When the machine is captured, the program is not asked to finish anything. A request it took and has not answered goes into the point as it is, and every fork gets a program of its own that answers the same request, each in its own way.
 
 ```
