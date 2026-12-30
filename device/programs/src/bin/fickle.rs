@@ -310,6 +310,14 @@ impl Left {
 }
 
 impl Fickle {
+    /// Whether what is asked for is on the disk.
+    fn has(&self, asked: &Asked) -> bool {
+        asked
+            .at
+            .checked_add(asked.size as u64)
+            .is_some_and(|end| end <= self.size)
+    }
+
     /// Answers the request with `status`, doing it first when it is to be
     /// done.
     fn answer(&mut self, machine: &mut Machine, ticket: Ticket, after: u64, end: End) {
@@ -317,10 +325,7 @@ impl Fickle {
             machine.answer(ticket, 0);
             return;
         };
-        let fits = asked
-            .at
-            .checked_add(asked.size as u64)
-            .is_some_and(|end| end <= self.size);
+        let fits = self.has(&asked);
         let mut given = 0;
         let status = match asked.kind {
             _ if end != End::Done => {
@@ -418,7 +423,8 @@ impl Fickle {
     /// answered, each in its order.
     fn uncertain(&self, machine: &Machine) -> Vec<Uncertain> {
         let under = self.kept.iter().filter_map(|kept| {
-            let asked = asked(machine, kept.ticket).filter(|asked| asked.kind == WRITE)?;
+            let asked = asked(machine, kept.ticket)
+                .filter(|asked| asked.kind == WRITE && self.has(asked))?;
             Some(Uncertain {
                 number: u64::MAX,
                 at: asked.at,

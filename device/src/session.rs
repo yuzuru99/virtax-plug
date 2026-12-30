@@ -22,7 +22,7 @@ use vhost::vhost_user::{
 };
 use virtio_queue::QueueT;
 use vm_memory::{FileOffset, GuestAddress, GuestMemoryMmap, GuestRegionMmap, MmapRegion};
-use vmm_sys_util::eventfd::{EFD_NONBLOCK, EventFd};
+use vmm_sys_util::eventfd::{EFD_CLOEXEC, EFD_NONBLOCK, EventFd};
 
 use crate::Device;
 use crate::machine::Machine;
@@ -43,7 +43,7 @@ pub struct Waker(Arc<EventFd>);
 
 impl Waker {
     pub(crate) fn new() -> std::io::Result<Self> {
-        Ok(Self(Arc::new(EventFd::new(EFD_NONBLOCK)?)))
+        Ok(Self(Arc::new(EventFd::new(EFD_CLOEXEC | EFD_NONBLOCK)?)))
     }
 
     pub fn wake(&self) {
@@ -136,6 +136,7 @@ impl<D: Device> Served<D> {
     /// have more.
     fn turn(&mut self) -> bool {
         let mut more = false;
+        let mut full = Vec::new();
         for index in 0..self.machine.rings.len() {
             let ring = &self.machine.rings[index];
             if !self.machine.runs() || !ring.enabled || !ring.queue.ready() {
@@ -150,8 +151,13 @@ impl<D: Device> Served<D> {
                 taken += 1;
             }
             more |= taken == TURN;
+            if self.machine.full(index) {
+                full.push(index);
+            }
         }
-        more
+        // One that was full may have more once a request of it was answered
+        // while another queue was looked at.
+        more || full.iter().any(|index| !self.machine.full(*index))
     }
 
     fn after(&mut self) {

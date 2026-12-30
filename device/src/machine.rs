@@ -12,6 +12,11 @@ use vmm_sys_util::eventfd::EventFd;
 const NEXT: u16 = 1;
 const WRITE: u16 = 2;
 const INDIRECT: u16 = 4;
+/// The most parts a request may have, and the most bytes in them all: past
+/// what a driver asks for, and few enough that a machine that means harm
+/// has a device hold no more of its worker than this for each.
+const MOST_PARTS: usize = 1024;
+const MOST_BYTES: u64 = 64 << 20;
 
 /// A request the driver made and the device has not answered: a number, the
 /// same for the same request in every machine started from a point it was open
@@ -192,8 +197,23 @@ impl Machine {
         }
     }
 
+    /// Whether as many requests of the queue `index` are open as it has
+    /// places: a driver has no more of them, each being in a place until it is
+    /// answered.
+    pub(crate) fn full(&self, index: usize) -> bool {
+        let Some(ring) = self.rings.get(index) else {
+            return true;
+        };
+        let most = usize::from(ring.queue.size());
+        let of_it = |open: &&Open| usize::from(open.ticket.queue()) == index;
+        self.open.len() >= most && self.open.iter().filter(of_it).count() >= most
+    }
+
     /// The next request of the queue `index`, taken from its driver.
     pub(crate) fn take(&mut self, index: usize) -> Option<Ticket> {
+        if self.full(index) {
+            return None;
+        }
         let memory = self.memory.as_ref()?;
         let ring = self.rings.get_mut(index)?;
         loop {
@@ -265,6 +285,14 @@ impl Machine {
         let Some(memory) = &self.memory else {
             anyhow::bail!("the machine's memory is not here");
         };
+        let places: usize = (self.rings.iter())
+            .map(|ring| usize::from(ring.queue.size()))
+            .sum();
+        anyhow::ensure!(
+            tickets.len() <= places,
+            "the state has {} requests open, and the device's queues have {places} places",
+            tickets.len()
+        );
         self.open = tickets
             .iter()
             .map(|ticket| {
@@ -336,7 +364,7 @@ fn over(
 
 /// The request at `ticket`'s place in its queue's table: its parts, or none
 /// where they cannot be followed (a link past the table's end, or round and
-/// round).
+/// round) or are more than a request has.
 fn open(memory: &GuestMemoryMmap, queue: &Queue, ticket: Ticket) -> Option<Open> {
     let mut open = Open {
         ticket,
@@ -347,6 +375,7 @@ fn open(memory: &GuestMemoryMmap, queue: &Queue, ticket: Ticket) -> Option<Open>
     let mut index = ticket.head();
     let mut indirect = false;
     let mut left = u32::from(count) + 1;
+    let mut bytes = 0;
     loop {
         left = left.checked_sub(1)?;
         if index >= count {
@@ -376,9 +405,18 @@ fn open(memory: &GuestMemoryMmap, queue: &Queue, ticket: Ticket) -> Option<Open>
             _ => &mut open.writable,
         };
         parts.push(Part { at, size });
+        at.checked_add(u64::from(size))?;
+        bytes += u64::from(size);
+        if bytes > MOST_BYTES || open.readable.len() + open.writable.len() > MOST_PARTS {
+            return None;
+        }
         if flags & NEXT == 0 {
             return Some(open);
         }
         index = next;
     }
 }
+
+#[cfg(test)]
+#[path = "machine_tests.rs"]
+mod tests;
