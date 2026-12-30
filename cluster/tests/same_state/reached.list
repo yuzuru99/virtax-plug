@@ -299,6 +299,7 @@ virtax.machine.SecretFile
 virtax.machine.SecretRef
 virtax.machine.SecretStore
 virtax.machine.SecretStore.LabelsEntry
+virtax.machine.ServedDevice
 virtax.machine.Shape
 virtax.machine.Size
 virtax.machine.Start

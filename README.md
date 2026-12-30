@@ -1,303 +1,188 @@
-![Virtax](.github/assets/virtax-logo-light.png#gh-light-mode-only)
-![Virtax](.github/assets/virtax-logo-dark.png#gh-dark-mode-only)
+# Plug
 
-<p align="center">
-  Virtax is a source-available, fully integrated, and performance focused virtualization platform, built to be built on.<br>
-  Fast microVMs, orchestration across nodes, storage and network management, all under a unified, easy to use API.
-</p>
+**Devices for [Virtax](README.virtax.md) machines that you write as an ordinary program, and that fork with their machine in the middle of a request.**
 
-<p align="center">
-  <b>Free for individuals, homelabs, non-profits and companies under 25 people and $10M revenue.</b><br>
-  Build your product on it. Once it makes you significant money, you buy a license.
-</p>
+Virtax captures a running machine and starts any number of forks from it. That works because everything in the machine is Virtax's own: a disk and a network card, whose requests are finished before the capture is. Plug adds a third kind of device: a program of yours on the worker. The machine sees a virtio device and drives it with the driver its kernel already has. When the machine is captured, the program is not asked to finish anything. A request it took and has not answered goes into the point as it is, and every fork gets a program of its own that answers the same request, each in its own way.
 
-<p align="center">
-  <a href="#install"><b>Install</b></a> ·
-  <a href="#an-example">Example</a> ·
-  <a href="https://docs.virtax.dev">Docs</a> ·
-  <a href="#more-examples">SDK examples</a> ·
-  <a href="#license">License</a> ·
-  <a href="https://discord.gg/ka46ermEUB">Discord</a>
-</p>
+```
+                         ┌─ fork 1 ── flush done ──────────► the program goes on
+machine ── flush ──●─────┼─ fork 2 ── flush failed ────────► what does it do now?
+             captured    ├─ fork 3 ── power gone, 000101 ──► does it start again?
+          in the middle  └─ fork 4 ── power gone, 110100 ──► is what it promised there?
+```
 
-<br>
+The first thing built on it is `powercut`: **one fsync, every power failure.** It stops a real program at each flush, forks the machine there, and ends that one flush in every way a power cut can end it, some 400 a minute.
 
-## Why
+| Program, as it comes | What was found |
+|---|---|
+| A journal that is wrong on purpose | broken in 31 of the 64 ways its flush can end; with one more fsync, in 0 |
+| **SQLite** (`synchronous=FULL`, its default) | it says a transaction is committed, and after a power cut it can be gone. `synchronous=EXTRA`: 0 of 29 |
+| **git** (its defaults) | seconds after `git commit`, a power cut leaves `fatal: bad object HEAD` |
 
-Virtualization workloads are changing. It is no longer about running a few dozen virtual machines with no idea what runs inside them. It is about running the same kind of machine at huge scale: hundreds of thousands of CI jobs, AI sandboxes or game servers. You control what runs inside, and you want to own the compute layer too, usually for a multi-tenant product.
+Neither is news to its authors: SQLite's documentation says so of `FULL`, and git's list has had it for years. Nobody told `powercut`. It ran `git commit`.
 
-Modern microVM hypervisors such as [Firecracker](https://github.com/firecracker-microvm/firecracker) fit these workloads well. What they lack is the infrastructure around them that traditional virtualization platforms such as [ESXi](https://www.vmware.com/products/cloud-infrastructure/vsphere) provide: orchestration, integrated storage and networking, live migration and backups.
+## A device
 
-That is why we built Virtax: a general-purpose virtualization platform for microVM workloads. It brings copy-on-write primitives for storage and memory, a clean network abstraction, and orchestration across bare-metal machines.
+This is all of a device, and it forks, hibernates and moves:
 
-## What is Virtax?
+```rust
+use virtax_device::{Device, Machine, Ticket};
 
-Virtax is a virtualization platform, purpose-built for running thousands of machines at the same time, all started from a template: sandboxes, AI agents, CI jobs, or whatever you build on top. A template is a snapshot of a running machine, so every new machine starts already booted and set up. Compute, storage and network are one system behind one API. Virtax runs workloads in copy-on-write virtual machines, from microVMs that start straight from an OCI image to full virtual machines with [UEFI boot](https://github.com/cloud-hypervisor/edk2). It combines the speed and efficiency of microVMs with built-in orchestration: live migration, placement and detached storage.
+/// Gives the machine bytes, each one more than the last.
+#[derive(Default)]
+struct Counter(u64);
 
-## Overview
+impl Device for Counter {
+    fn queues(&self) -> u16 {
+        1
+    }
+    fn request(&mut self, machine: &mut Machine, ticket: Ticket) {
+        let bytes: Vec<u8> = (0..machine.writable(ticket))
+            .map(|_| { self.0 += 1; self.0 as u8 })
+            .collect();
+        let written = machine.write(ticket, 0, &bytes);
+        machine.answer(ticket, written);
+    }
+    fn save(&self) -> Vec<u8> {
+        self.0.to_le_bytes().to_vec()
+    }
+    fn load(&mut self, state: &[u8]) -> anyhow::Result<()> {
+        self.0 = u64::from_le_bytes(state.try_into()?);
+        Ok(())
+    }
+}
 
-The main components of Virtax are a virtual machine monitor (VMM), written in Rust on the Linux Kernel Virtual Machine (KVM), and the platform around it: a control plane that places machines across your servers, storage for disks and memory on shared block storage, an S3 bucket or a Google zonal bucket, a network, and ingress. Virtax has a [zero-compromise](#zero-compromise) design. It does not trade performance for live migration, for placement on any server, or for storage that is detached from compute. Memory and disks are copy-on-write by default (memory through a kernel module of our own), and a machine's state lives in the shared storage, so no machine is tied to the server it runs on. This is what makes a clone of a running machine usable in a fraction of a second, lets a machine hibernate and wake on another server, and lets it move while it runs. Virtax is made to be built on. Everything is one API and four things you make with it: machines, disks, networks and points (snapshots of a running machine). The product, the tenant model and the billing on top are yours.
+fn main() -> anyhow::Result<()> {
+    virtax_device::serve(Counter::default())
+}
+```
 
-Virtax is built by [Boxd](https://boxd.sh), from the technology that runs its sandboxes. Its source is public; see [License](#license).
+A `Ticket` is a request that is not answered. It is a number, so a device can keep it as long as it likes and put it in its state, and it names the same request in every fork. A device's clock (`machine.now()`) stops while its machine is held or stored: a request that has two seconds left when the machine hibernates has two seconds left when it wakes.
 
-## Zero compromise
+A worker lists the programs it has, one file each. `/etc/virtax/devices/fickle.toml`:
 
-Workloads now range from a few long-lived servers to thousands of short-lived machines that start in bursts and run in parallel. **Zero compromise means everything a modern workload needs, in one system**: the virtualization of a modern hypervisor and the orchestration of a full platform.
+```toml
+device = "block"
+command = ["/usr/lib/virtax/devices/fickle", "--fd", "{fd}", "--machine", "{machine}", "--device", "{device}"]
+```
 
-- **Full virtualization platforms ([ESXi](https://www.vmware.com/products/cloud-infrastructure/vsphere), [Proxmox](https://www.proxmox.com/en/products/proxmox-virtual-environment/overview), [OpenStack](https://www.openstack.org/)).** ESXi became the standard because it is a whole platform: install it on a server and you get virtual machines through an API, with storage and network included. But these platforms were built for a company's long-lived servers. A new VM takes seconds, and a running VM cannot be forked with its memory onto another server.
-- **Modern hypervisors ([Firecracker](https://github.com/firecracker-microvm/firecracker), [Cloud Hypervisor](https://github.com/cloud-hypervisor/cloud-hypervisor)).** They made the VM itself fast: it starts in a fraction of a second and can be snapshotted with its memory. But each is one process that runs one VM on one host. Placement, shared storage, the network between hosts and everything else a cluster needs is yours to build.
-- **Virtax.** Both in one system: our own modern hypervisor, inside a full platform. Memory and disks are copy-on-write, a machine live-migrates and can be placed on any server, storage is detached from compute, and none of that is paid for in performance. It is optimized for overprovisioning.
-
-## Performance
-
-Measured on build `e446862e` in December 2026, on two workers with AMD EPYC processors, by the test suite in `worker/try/nightly`: a machine made from an OCI image runs its first command 0.69 s after the call, and one started from a point 0.09 s after. Hibernating takes 0.16 s and waking 0.09 s. A live move holds the machine still for 31 ms at the median and 55 ms at p99, over 390 moves under load. An fsync from inside a machine returns in 0.08 ms. [Performance](https://docs.virtax.dev/internals/performance) says how each figure is measured, on what, and what it means.
-
-## The four primitives
-
-Everything on Virtax is made from four components, we like to call the virtax primitives. Understand them and you understand the whole system.
-
-![The four primitives of Virtax: machine, disk, network and point](.github/assets/primitives-light.png#gh-light-mode-only)
-![The four primitives of Virtax: machine, disk, network and point](.github/assets/primitives-dark.png#gh-dark-mode-only)
-
-| Primitive | What it is | What you do with it |
-|---|---|---|
-| **Machine** | A KVM virtual machine on our own VMM in Rust. It starts from an OCI image like a container, or boots its own operating system through UEFI. Its disks live in shared storage, so it is not tied to the server it runs on. | create, start, stop, pause, resume, hibernate, wake, move, resize, plug and unplug devices, capture |
-| **Disk** | Block storage that exists on its own and outlives its machine. It is copy-on-write: a copy takes no time and no space until something writes to it. | create (empty, from an OCI image or from a URL), copy, grow, pin to every server, remove |
-| **Network** | A private network for a set of machines: they reach each other, and nothing on another network reaches them. eBPF programs on every server enforce it, with no bridges and no VLAN per network. | create, remove; a machine joins through a net, with its own address and egress rules |
-| **Point** | A machine at one instant: memory, processors, devices and disks. Taking one copies nothing, because memory is copy-on-write too, through our own kernel module. Machines started from it share its memory, so a clone is usable in 0.27 s. | capture from a machine; start new machines from it on any server; pin it to every server so they start without reading the pool |
-
-Together: capture a machine to snapshot it, start machines from the point to fork it, keep the point as a template, and start from an older point to roll back.
-
-## Install
-
-Install `vx`, the command line, on Linux or macOS:
+and a machine is made with one, or given one while it runs:
 
 ```sh
-curl -fsSL https://storage.googleapis.com/virtax-releases/install-vx.sh | sh
+vx machine create DISK --device odd=fickle
+vx machine plug MACHINE served odd fickle
 ```
 
-To run Virtax on your own servers, `virtax-install` sets up the whole cluster over SSH from one file that describes it. [Install a cluster](https://docs.virtax.dev/setup/install) walks through it, from what the servers need to the first `vx node list`. A Terraform stack that makes the servers can write that file with the [`virtaxinstall` provider](https://docs.virtax.dev/setup/install/terraform).
+The session between the two is vhost-user, so a program does not have to be written for Plug or in Rust.
 
-## The parts
+## powercut
 
-![How the parts of Virtax fit together: control nodes, workers with their machines, ingress, and the shared storage pool](.github/assets/parts-light.png#gh-light-mode-only)
-![How the parts of Virtax fit together: control nodes, workers with their machines, ingress, and the shared storage pool](.github/assets/parts-dark.png#gh-dark-mode-only)
+A disk answers a write once it has it in its cache. It is on the medium for certain only when a flush made after it is answered. When the power goes between the two, any of those writes may be there and any may be missing, in any combination. A program that says "saved" has to be right in all of them.
 
-**Control nodes** hold the cluster's state and serve the API. They agree on every change before anything acts on it. With three of them the cluster keeps working while one is down, and with five while two are.
+`powercut` asks it about all of them. Its disk is [`fickle`](device/programs/src/bin/fickle.rs), a device program: a disk with a cache that forgets, told how each request ends.
 
-**Workers** run the machines. Each worker has a virtual machine monitor per machine, a storage server that serves the machines' disks from the pool, and a network that gives every machine its addresses.
+1. A machine is set up, and the program under test is started in it. Every flush is held where it is.
+2. At a flush the machine is captured, with the flush under way and *n* writes that are not certain. The machine itself then goes on, to its next flush.
+3. From that one point a fork is started for each way the power can leave the disk: all 2ⁿ of them, or the telling ones and a sample when there are too many. In each the power goes. Then the fork starts again (`--how reboot`), or its disk is put in a machine that is up already (`--how carry`), and a script looks whether the data is whole and whether everything the program had said was done is there.
+4. With `--live`, two more forks do not lose their power: their flush *fails*. They go on running, the program is told no, does what it does then, and only afterwards does its power go.
 
-**Ingress nodes** are where the outside reaches the cluster. They hold the public addresses, and they send what arrives to the right machine: public ports, SSH gateways, and hosts reached by a name in DNS, with certificates the cluster gets and renews.
-
-**The console** is a web page served beside every control node. You sign in with your organization's identity provider and see and change everything the API offers.
-
-**`vx`** is the command line. Every command maps to one operation of the API.
-
-**`virtax-install`** sets up a cluster on your servers over SSH from one file that describes it, and upgrades it one node at a time.
-
-**The SDKs** are a TypeScript library, the npm package `virtax`, a Rust crate, the crate `virtax` on crates.io, and a Python package, `virtax` on PyPI, for programs that make and manage machines.
-
-## An example
-
-Install `vx`, and sign in once. `vx login` shows a code, and you approve it in the console:
-
-```text
-$ curl -fsSL https://storage.googleapis.com/virtax-releases/install-vx.sh | sh
-$ vx login --api https://api.example.com
+```console
+$ powercut --base DISK scenarios/journal --env HOW=wrong --how carry
+flush 1  6 writes not certain (24 KiB), the machine held for 6.5 ms
+  ································###############################·
+  64 power cuts (carry), 31 broken
+       1 x  committed with 0 of 5 records   (such as 0b100000)
+       5 x  committed with 1 of 5 records   (such as 0b100001)
+      10 x  committed with 2 of 5 records   (such as 0b100011)
+      10 x  committed with 3 of 5 records   (such as 0b100111)
+       5 x  committed with 4 of 5 records   (such as 0b101111)
 ```
 
-Make a network, and a disk from an image. The command answers at once, and the disk is ready when the image has been fetched and turned into a block device:
+That journal writes five records and a mark, then flushes once. The mark can land without the records in exactly 31 ways, and 31 were found.
 
-```text
-$ vx network create --name web
-  ID: net_7c1e5a90b2d44f0e8a31
-Name: web
+@@TABEL@@
 
-$ vx disk from-image docker.io/library/busybox:1.37 --name web-boot
-   ID: dsk_0b9f37c2e15a4d6b9e70
- Name: web-boot
- Size: 0 B
-State: making
+Point 4 is what a recording of the disk's writes cannot do. Tools that replay one can build the disks a crash leaves, but the program in them is dead. Here it is alive in every branch, with its memory, its open files and its flush.
 
-$ vx disk wait dsk_0b9f37c2e15a4d6b9e70
-The disk dsk_0b9f37c2e15a4d6b9e70 is ready.
+Both ways of looking are run against each other with `--how both`: @@BOTH@@.
+
+## Every request is answered once
+
+`ledger` is the test of the claim under all of this. A machine keeps 32 requests under way on a disk that answers each after a time of its own, so that they end out of order. It is captured at random moments and forked, and so are its forks, four deep. Every machine keeps account of what it wrote and what it read back, and every disk of what it was asked:
+
+@@LEDGER@@
+
+## How it works
+
+**In the monitor.** [`served.rs`](worker/vmm/src/vm/virtio/served.rs) is a front end for any vhost-user device: it starts the program, checks what it says of itself, and shows it on the machine's PCI bus. At a capture it stops the program's queues and asks for its state through vhost-user's `DEVICE_STATE`. The state and the queues' places go into the machine's saved state, next to those of Virtax's own devices. In a fork, a new program is given the state before any queue starts. No answer of a program is waited for longer than five seconds, so one that hangs does not hold its machine.
+
+**In the program.** [`virtax-device`](device/src/lib.rs) is the other side. It does not drain a queue when it is stopped. The requests it took and did not answer are tickets in its state, by their place in the queue, and a driver leaves what it gave the device alone until it is answered. So the same ticket opens the same request in any copy of that memory.
+
+**In the cluster.** A machine names its programs, so a worker reports which it has, and the cluster places a machine, starts it from a point, wakes it or moves it only where they are. When no worker has one, the refusal says which. As every change of what the cluster keeps, this waits for all of its nodes to know it: rules 15.
+
+**When a program ends** under a running machine, the machine is told that its device needs a reset, its driver starts it again, and a new program is there for it. The monitor and the machine go on.
+
+**When a machine restarts itself**, its program stays: a reboot does not take a disk out. That is how a power cut and the start after it can be one test.
+
+| Where | What |
+|---|---|
+| [`device/`](device) | the library a device is written with |
+| [`device/programs/`](device/programs) | `fickle`, the disk |
+| [`device/powercut/`](device/powercut) | `powercut`, `ledger`, and the scenarios |
+| [`worker/vmm/`](worker/vmm/src/vm/virtio/served.rs) | the monitor's side |
+| [`worker/bin/src/devices.rs`](worker/bin/src/devices.rs) | the worker's list of programs |
+| [`cluster/`](cluster/src/apply/place.rs), [`control/`](control), [`sdk/rust`](sdk/rust), [`cli/`](cli) | placement and refusals, and the device in the API, the SDK and `vx` |
+
+## What is new
+
+Everything in the table above is new here, on top of Virtax 0.1.26: @@BARIS@@. Virtax had two kinds of device, block and net, both its own.
+
+What others do, as far as we could find:
+
+- **QEMU** moves the state of a vhost-user device to one other host, and since early 2026 has patches to move a `vhost-user-blk`'s requests under way without draining them, by submitting them again there. Plug keeps what the device had done of a request, for any kind of device, and for as many forks as are started.
+- **Firecracker**'s documentation says that a machine with a vhost-user block device cannot be snapshotted.
+- **Crash testers** such as ALICE, CrashMonkey and `dm-log-writes` record what a program writes and build the disks a crash could leave. `powercut` needs no recording and no model of the file system: it ends a real flush, and it can also let the program live on.
+
+## Run it
+
+You need one Linux server with KVM, set up as [a Virtax cluster of one](https://docs.virtax.dev/setup/install) with version 0.1.26. Then, from this repository:
+
+```sh
+./setup --release                    # the build tools Virtax needs
+cargo build --release -p virtax-control -p virtax-worker -p virtax-vmm -p virtax-ingress -p virtax-cli \
+    -p virtax-devices -p virtax-powercut
+sudo device/install                  # puts them in place of the installed ones, and lists fickle
 ```
 
-Start a machine from the disk, with two processors, 2 GiB of memory and a net on the network. The words after `--` are the command it runs, in place of the image's:
+The cluster takes up served devices once all its nodes run this build and its rules are raised, by itself after a while (`raise_after` in the nodes' configuration says how long).
 
-```text
-$ vx machine create dsk_0b9f37c2e15a4d6b9e70 --name web-1 --cpus 2 --memory 2G \
-    --net eth0=net_7c1e5a90b2d44f0e8a31 -- httpd -f -p 8080
-        ID: mch_4e2d81f6a09c4b37d512
-      Name: web-1
-      Kind: oci
-     Phase: stopped → running
-    Worker: worker-2
-Processors: 2 of at most 2
-    Memory: 2 GiB of at most 2 GiB
-   Devices: boot  block  dsk_0b9f37c2e15a4d6b9e70
-            eth0  net  net_7c1e5a90b2d44f0e8a31  10.64.0.2  out: everything
-   Command: httpd -f -p 8080
- Variables: PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
+```sh
+# A disk with git, sqlite3 and python3 for the scenarios to boot from.
+device/powercut/base
+
+sudo -E powercut --base DISK device/powercut/scenarios/sqlite --how carry --live
+sudo -E powercut --base DISK device/powercut/scenarios/git --env THEN=8 --how carry
+sudo -E ledger --base DISK
 ```
 
-The answer comes as soon as the cluster has placed the machine. A moment later its worker has booted it and the command runs, and `vx machine get` shows `Phase: running`. Init gives the machine its name as its host name:
+A scenario is three scripts: `setup.sh` makes the disk, `work.sh` is the program under test, and `check.sh` ends with 1 when what it finds is wrong, with what `work.sh` had said by then in `$SAID`.
 
-```text
-$ vx machine exec mch_4e2d81f6a09c4b37d512 -- hostname
-web-1
+## Tests
+
+```sh
+cargo test -p virtax-device -p virtax-powercut
+sudo -E cargo test -p virtax-vmm --lib -- --ignored served     # needs /dev/kvm
 ```
 
-Take a point of it while it runs. The machine is held still for an instant and runs on. The point is ready once its memory and disks are in the pool:
+@@TES@@
 
-```text
-$ vx machine capture mch_4e2d81f6a09c4b37d512 --name web-1-ready
-        ID: pnt_a83c0e6d27f14b59c6e2
-      Name: web-1-ready
-   Machine: mch_4e2d81f6a09c4b37d512
-     Ready: no
-      Kind: oci
-Processors: 2
-    Memory: 2 GiB
-     Disks: boot  dsk_5d10fa7c93e24c08b1a6
+## What it does not do
 
-$ vx point wait pnt_a83c0e6d27f14b59c6e2
-The point pnt_a83c0e6d27f14b59c6e2 is ready.
-```
-
-A machine started from the point needs a boot disk of its own, a copy of the point's. It carries on where `web-1` was, with `httpd` already running, on whichever worker has room:
-
-```text
-$ vx disk copy dsk_5d10fa7c93e24c08b1a6 --name web-2-boot
-       ID: dsk_e7b2c4198a3f4d60b5c9
-     Name: web-2-boot
-     Size: 10 GiB
-    State: ready
-    Image: docker.io/library/busybox:1.37
-  Command: sh
-Variables: PATH
-
-$ vx machine create dsk_e7b2c4198a3f4d60b5c9 --point pnt_a83c0e6d27f14b59c6e2 --name web-2 \
-    --net eth0=net_7c1e5a90b2d44f0e8a31
-```
-
-`web-2` gets an address of its own on the network. [Points](https://docs.virtax.dev/concepts/points) says what else a machine from a point keeps and what changes.
-
-## More examples
-
-The SDKs come with short programs for the things people build most:
-
-- [Fork a running machine](sdk/typescript/examples/fork.ts) ([Rust](sdk/rust/examples/fork.rs))
-- [A template for every new machine](sdk/typescript/examples/template.ts)
-- [Roll back to an earlier point](sdk/typescript/examples/rollback.ts)
-- [Hibernate and wake](sdk/typescript/examples/hibernate.ts) ([Rust](sdk/rust/examples/hibernate.rs))
-- [Resize, plug in a disk, move to another worker](sdk/typescript/examples/operate.ts) ([Rust](sdk/rust/examples/operate.rs))
-- [Reach a machine from the outside](sdk/typescript/examples/ingress.ts) ([Rust](sdk/rust/examples/ingress.rs))
-- [A fresh machine with a network and a data disk](sdk/typescript/examples/fresh-machine.ts) ([Rust](sdk/rust/examples/fresh_machine.rs))
-
-## The programs
-
-| Program | Where it runs | Directory |
-|---|---|---|
-| `virtax-control` | every control node | `control/` |
-| `virtax-console` | beside every control node | `console/` |
-| `virtax-worker` | every worker, with `virtax-storage` and one `virtax-vmm` per machine | `worker/` |
-| `virtax-ingress` | every ingress node | `ingress/` |
-| `virtax-init` | inside every oci machine, on virtax's own kernel | `guest/` |
-| `vx` | your computer | `cli/` |
-| `virtax-install` | your computer | `installer/` |
-| `virtax` on npm | your programs | `sdk/typescript/` |
-| `virtax` on crates.io | your Rust programs | `sdk/rust/` |
-| `virtax` on PyPI | your Python programs | `sdk/python/` |
-
-Every node runs Linux on x86-64 or arm64, and one cluster can have workers of both: a Debian-based distribution such as Ubuntu 24.04 or later or Debian 13, Fedora 43 or later, or RHEL 10 and its rebuilds on a newer kernel than their own 6.12. Workers need KVM and a kernel of 6.17 or later, which DKMS builds virtax's host module for. Every node, and the computer `vx` and `virtax-install` run on, needs the GNU C library 2.34 or later (Ubuntu 22.04, Debian 12 and later); `up` refuses a node with an older one. On 2.34 to 2.38, `virtax-worker`, `virtax-ingress` and `vx` print "weak version \`GLIBC_2.39' not found" when they start: it is harmless, and names a function they use only where the library has it. [Install a cluster](https://docs.virtax.dev/setup/install) says how to set up a cluster from a release. To build everything from this repository on Ubuntu 24.04, run `./setup` once to install what the build needs, then `./check`, which builds every program and runs its tests.
-
-## Documentation
-
-The documentation at [docs.virtax.dev](https://docs.virtax.dev) explains each part in more detail:
-
-- [Overview](https://docs.virtax.dev)
-- [Machines](https://docs.virtax.dev/concepts/machines)
-- [Disks](https://docs.virtax.dev/concepts/disks)
-- [Networks](https://docs.virtax.dev/concepts/networks)
-- [Points, hibernation and moving](https://docs.virtax.dev/concepts/points)
-- [Reaching machines from the outside](https://docs.virtax.dev/concepts/reaching-machines)
-- [Running a cluster](https://docs.virtax.dev/setup/workers)
-- [vx](https://docs.virtax.dev/reference/vx), the [TypeScript SDK](https://docs.virtax.dev/reference/typescript-sdk) and the [Python SDK](https://docs.virtax.dev/reference/python-sdk)
-- [Install a cluster](https://docs.virtax.dev/setup/install)
-- [Monitoring](https://docs.virtax.dev/setup/monitoring)
-- [How it works inside](https://docs.virtax.dev/internals/cluster-state)
-
-## What we are working on next
-
-**Making Virtax easier to self-host**
-
-- Installer support for cloud providers, starting with GCP and AWS
-- More storage integrations: our own simple distributed block storage with RDMA support (source coming soon)
-- IPv6 for machines
-- More host distributions: Secure Boot, and kernels built with clang
-
-**Making Virtax easier to extend**
-
-- Simpler configuration for custom Linux kernels and inits on OCI machines
-- More examples of how the SDK and the host and guest services work
-- More integration points: eBPF programs, plugins for placement, custom API endpoints, metering, and many other places
-- Virtax Apps: install them in a cluster and let your team use higher abstractions on top of the same compute layer, such as managed databases, managed Kubernetes and AI sandboxes
-
-**Making Virtax safer**
-
-- Hardening: a sandbox around each machine's VMM and an identity for every node
-- RBAC and identity management
-
-**Making Virtax run on more hardware**
-
-- GPU virtualization with live migration support
-
-**Making Virtax faster**
-
-- Performance work is always ongoing: faster wakes and moves, and larger clusters
-
-**Making Virtax available to everyone**
-
-- Windows support for the `vx` CLI
-
-## Community
-
-Questions, ideas, or something you built on Virtax: join us in #virtax on the [boxd Discord](https://discord.gg/ka46ermEUB). Bugs and feature requests go to [GitHub issues](https://github.com/boxd-sh/virtax/issues).
+- A program's state is at most 32 MiB, and it is copied while the machine is held: @@STATE@@.
+- A program not made with `virtax-device` finishes what it took before it gives its state, as vhost-user says it must. It forks, but not in the middle of a request.
+- A move between two servers with a request under way takes the same path as a fork, and has not been tried on two servers yet.
+- x86-64 only so far. Nothing in it is of one architecture, but it ran on no other.
 
 ## License
 
-**Build on Virtax.** Use it for anything: at home, for research, at a non-profit, or as the base of your own product. It is free until you make significant money with it, meaning your company has 25 or more people or $10M or more in revenue. Then you buy a commercial license, and that pays for the work on Virtax.
-
-**Your code is yours.** What you build against the SDKs, CLI and API is yours, under any license you choose. The SDKs, CLI and API themselves are open source (Apache-2.0).
-
-### Can I...
-
-<table>
-  <tr><td>run it at home, in a homelab or for research?</td><td>Yes</td></tr>
-  <tr><td>run it at a non-profit, school or government institution?</td><td>Yes</td></tr>
-  <tr><td>run it in production at a company under 25 people and $10M revenue?</td><td>Yes</td></tr>
-  <tr><td>build and sell my own product on top of it?</td><td>Yes. Your code is yours.</td></tr>
-  <tr><td>try it out at a larger company?</td><td>Yes, for 30 days, not in production</td></tr>
-  <tr><td>run it at a larger company, also for internal use?</td><td>With a <a href="https://virtax.dev/register">commercial license</a></td></tr>
-  <tr><td>fork it and change it?</td><td>Yes. The fork keeps this license.</td></tr>
-</table>
-
-People and revenue count for your whole group of companies together, and people include employees and contractors.
-
-### Our commitments
-
-- Your cluster runs without a license key, and never stops for lack of one.
-- Once a release is out, its license stays, as long as you keep to its terms. A license change only applies to later releases.
-- License changes are announced at least 6 months in advance.
-- If your company grows past 25 people or $10M revenue, you have 6 months to get a commercial license.
-- If Boxd publishes no new release, or sells no commercial license, for 9 months in a row, the core of the last release also becomes Apache-2.0. The kernel modules and eBPF programs stay GPL-2.0-only.
-
-### The licenses in detail
-
-- **SDKs, CLI and APIs:** [Apache-2.0](LICENSES/Apache-2.0.txt), open source.
-- **Virtax core:** source-available under the [PolyForm Noncommercial License 1.0.0](https://polyformproject.org/licenses/noncommercial/1.0.0), with the [Virtax Small Company Exception](LICENSES/LicenseRef-Virtax-Small-Company-Exception.md).
-- **Kernel modules and eBPF programs:** [GPL-2.0-only](LICENSES/GPL-2.0-only.txt).
-
-This is a summary. The license texts in [LICENSES](LICENSES/) are what apply, and [LICENSE](LICENSE) says which part of the repository is under which.
-
+This is a fork of [Virtax](https://github.com/boxd-sh/virtax) by Boxd, whose own README is [README.virtax.md](README.virtax.md). Its licenses stay as they are: see [LICENSE](LICENSE), [NOTICE](NOTICE) and [LICENSES](LICENSES). `device/` is under Apache-2.0.

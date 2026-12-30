@@ -4667,6 +4667,9 @@ fn plug(state: &mut State, change: proto::PlugDevice) -> Applied {
             way_in_by_first_net(state, machine, net)?;
         }
     }
+    if let model::device::Kind::Served(served) = &kind {
+        program_there(state, machine_at(state, &change.machine)?, &served.by)?;
+    }
     let opened = match (&kind, open_on(machine_at(state, &change.machine)?)) {
         (model::device::Kind::Block(block), Some(on)) => Some((block.disk.clone(), on)),
         _ => None,
@@ -4737,9 +4740,7 @@ fn way_in_by_first_net(
 /// a session up and its build follows the seventh rules; a stopped or
 /// hibernated one takes it, and is then placed by it.
 fn endpoint_there(state: &State, machine: &proto::Placed) -> Result<(), Refusal> {
-    let placed = matches!(machine.phase(), Phase::Running | Phase::Paused)
-        || matches!(machine.wanted(), Phase::Running | Phase::Paused);
-    let Some(on) = machine.on.as_deref().filter(|_| placed) else {
+    let Some(on) = placed_on(machine) else {
         return Ok(());
     };
     match fabric::carries(state, worker_at(state, on)?) {
@@ -4748,6 +4749,23 @@ fn endpoint_there(state: &State, machine: &proto::Placed) -> Result<(), Refusal>
             node: String::from(on),
         }
         .into()),
+    }
+}
+
+/// The worker a machine runs or is paused on, or is wanted so there.
+fn placed_on(machine: &proto::Placed) -> Option<&str> {
+    let placed = matches!(machine.phase(), Phase::Running | Phase::Paused)
+        || matches!(machine.wanted(), Phase::Running | Phase::Paused);
+    machine.on.as_deref().filter(|_| placed)
+}
+
+/// A machine that runs or is paused on a worker, or is wanted so there, is
+/// given a device a program serves only when that worker has the program; a
+/// stopped or hibernated one takes it, and is then placed by it.
+fn program_there(state: &State, machine: &proto::Placed, by: &str) -> Result<(), Refusal> {
+    match placed_on(machine) {
+        Some(on) => place::programs_there(worker_at(state, on)?, on, &[String::from(by)]),
+        None => Ok(()),
     }
 }
 

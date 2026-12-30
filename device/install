@@ -1,0 +1,31 @@
+#!/bin/sh
+# Puts this repository's build in place of the Virtax on this host, a cluster
+# of one, and lists the fickle disk. What was there is kept beside it, as
+# NAME.before.
+set -eu
+[ "$(id -u)" = 0 ] || { echo "device/install changes this host's Virtax: run it as root" >&2; exit 1; }
+here=$(cd "$(dirname "$0")/.." && pwd)
+built=${CARGO_TARGET_DIR:-$here/target}/release
+
+put() {
+    [ -x "$built/$1" ] || { echo "$built/$1 is not there: build it first" >&2; exit 1; }
+    [ ! -e "$2/$1" ] || [ -e "$2/$1.before" ] || cp "$2/$1" "$2/$1.before"
+    install -D -m 755 "$built/$1" "$2/$1"
+}
+
+for program in virtax-control virtax-worker virtax-vmm virtax-ingress vx; do
+    put "$program" /usr/local/bin
+done
+for program in powercut ledger; do
+    put "$program" /usr/local/bin
+done
+put fickle /usr/lib/virtax/devices
+install -D -m 644 "$here/device/programs/fickle.toml" /etc/virtax/devices/fickle.toml
+
+systemctl restart virtax-control
+systemctl stop virtax-worker virtax-ingress
+# Monitors started ahead of their machines are of the build before.
+pkill -x virtax-vmm || true
+systemctl restart virtax-storage
+systemctl start virtax-worker virtax-ingress
+echo "done: vx node list says once the worker has fickle"

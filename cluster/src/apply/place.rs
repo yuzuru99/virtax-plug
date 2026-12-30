@@ -1144,6 +1144,28 @@ fn lacking_programs(lacks: &[model::Lacking]) -> String {
         .join(" and ")
 }
 
+/// Whether `worker` has every one of `programs`, which serve devices of a
+/// machine there or on its way there: a refusal that names those it lacks.
+pub fn programs_there(
+    member: &proto::Member,
+    worker: &str,
+    programs: &[String],
+) -> Result<(), Refusal> {
+    let lacks =
+        super::architecture::lacks_programs(&super::architecture::has_of(member), programs);
+    match lacks.is_empty() {
+        true => Ok(()),
+        false => Err(model::NoRoom {
+            why: Some(format!(
+                "{worker} does not have what serves the machine's devices: {}",
+                lacking_programs(&lacks)
+            )),
+            lacks,
+        }
+        .into()),
+    }
+}
+
 /// The answer when no worker that takes machines has every program that
 /// serves a device of a machine of `need`, naming what the one that lacks
 /// the fewest lacks; none when some worker has them all.
@@ -1214,17 +1236,7 @@ pub fn check(state: &State, worker: &str, need: &Need) -> Result<(), Refusal> {
             }
             .into());
         }
-        let lacks = super::architecture::lacks_programs(&has, &need.programs);
-        if !lacks.is_empty() {
-            return Err(model::NoRoom {
-                why: Some(format!(
-                    "{worker} does not have what serves the machine's devices: {}",
-                    lacking_programs(&lacks)
-                )),
-                lacks,
-            }
-            .into());
-        }
+        programs_there(member, worker, &need.programs)?;
     }
     match (
         room(state, member, need),

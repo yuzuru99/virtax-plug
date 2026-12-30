@@ -1,0 +1,22 @@
+#!/bin/sh
+# Makes the disk the scenarios boot from, and prints its id: Debian with what
+# they run in it. It needs vx, signed in, and a way out to the network.
+set -eu
+found() {
+    grep -o "$1_[0-9a-f]*" | head -1
+}
+network=$(vx --json network create --name powercut | found net)
+disk=$(vx --json disk from-image docker.io/library/debian:13 --name powercut | found dsk)
+vx disk wait "$disk" >&2
+machine=$(vx --json machine create "$disk" --name powercut-base --cpus 2 --memory 512M \
+    --net "eth0=$network" -- sleep infinity | found mch)
+until vx machine exec "$machine" -- true 2> /dev/null; do sleep 0.2; done
+vx machine exec "$machine" -- sh -c '
+    export DEBIAN_FRONTEND=noninteractive
+    apt-get update -qq
+    apt-get install -y -qq --no-install-recommends \
+        e2fsprogs git python3 python3-lmdb python3-plyvel redis-server sqlite3
+    sync' >&2
+vx machine stop --force "$machine" >&2
+until vx machine remove "$machine" > /dev/null 2>&1; do sleep 0.2; done
+echo "$disk"

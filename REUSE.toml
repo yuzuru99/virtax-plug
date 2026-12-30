@@ -88,3 +88,9 @@ SPDX-FileCopyrightText = [
   "SIL International",
 ]
 SPDX-License-Identifier = "LicenseRef-Verbatim-License-Text"
+
+# Plug: the library a device is written with, its programs and its tests.
+[[annotations]]
+path = ["device/**"]
+SPDX-FileCopyrightText = "2026 zyu"
+SPDX-License-Identifier = "Apache-2.0"

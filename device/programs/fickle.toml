@@ -1,0 +1,3 @@
+# A disk whose every request can end in more than one way.
+device = "block"
+command = ["/usr/lib/virtax/devices/fickle", "--fd", "{fd}", "--machine", "{machine}", "--device", "{device}"]
