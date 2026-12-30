@@ -13,7 +13,7 @@ use tokio::io::{AsyncRead, AsyncWrite, ReadBuf};
 use virtio_queue::desc::split::Descriptor;
 use virtio_queue::{Queue, QueueOwnedT, QueueT};
 use vm_memory::{Address, Bytes, GuestMemory, GuestMemoryMmap};
-use vmm_sys_util::eventfd::{EFD_NONBLOCK, EventFd};
+use vmm_sys_util::eventfd::{EFD_CLOEXEC, EFD_NONBLOCK, EventFd};
 
 use super::ring::{self, Stop};
 use super::{Activated, Activation, Active, Backend, Ending, Position, Positions, VERSION_1};
@@ -61,7 +61,7 @@ impl Vsock {
         Ok(Self {
             shared: Arc::new(Shared {
                 connections: Mutex::new(Connections::default()),
-                wake: EventFd::new(EFD_NONBLOCK)?,
+                wake: EventFd::new(EFD_CLOEXEC | EFD_NONBLOCK)?,
                 listened: std::sync::atomic::AtomicBool::new(false),
             }),
             worker: None,
@@ -161,7 +161,7 @@ impl Backend for Vsock {
         Ok(positions)
     }
 
-    fn save_more(&self, device: &mut crate::proto::saved::Device) -> anyhow::Result<()> {
+    fn save_more(&mut self, device: &mut crate::proto::saved::Device) -> anyhow::Result<()> {
         device.next_port = lock(&self.shared.connections).next_port();
         Ok(())
     }

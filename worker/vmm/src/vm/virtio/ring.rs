@@ -7,7 +7,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 
 use virtio_queue::{DescriptorChain, Queue, QueueT};
 use vm_memory::GuestMemory;
-use vmm_sys_util::eventfd::{EFD_NONBLOCK, EventFd};
+use vmm_sys_util::eventfd::{EFD_CLOEXEC, EFD_NONBLOCK, EventFd};
 
 /// Whether the queue can take requests from the ring the guest wrote: no more
 /// of them said to wait than the ring holds. A ring that says more is broken:
@@ -62,7 +62,7 @@ impl Stop {
     pub fn new() -> std::io::Result<Self> {
         Ok(Self(Arc::new((
             AtomicBool::new(false),
-            EventFd::new(EFD_NONBLOCK)?,
+            EventFd::new(EFD_CLOEXEC | EFD_NONBLOCK)?,
         ))))
     }
 

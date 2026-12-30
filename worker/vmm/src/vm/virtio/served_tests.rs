@@ -80,6 +80,12 @@ impl Device for Slow {
         self.settle(machine);
     }
 
+    fn resumed(&mut self, _machine: &mut Machine, _held: Duration) {
+        if self.kind == "leaves" {
+            std::process::exit(1);
+        }
+    }
+
     fn save(&self) -> Vec<u8> {
         match self.kind.as_str() {
             "hangs" => std::thread::sleep(PATIENCE * 4),
@@ -112,7 +118,9 @@ impl Device for Slow {
 
     fn reset(&mut self) {
         self.kept.clear();
-        self.answered = 0;
+        if self.kind != "remembers" {
+            self.answered = 0;
+        }
     }
 }
 
@@ -121,16 +129,25 @@ impl Device for Slow {
 fn program() {
     let said =
         |name: &str| std::env::args().find_map(|word| Some(word.strip_prefix(name)?.to_owned()));
-    let Some(fd) = said("fd=") else {
+    let session = if let Some(socket) = said("socket=") {
+        let listener = std::os::unix::net::UnixListener::bind(socket).unwrap();
+        listener.accept().unwrap().0
+    } else if let Some(fd) = said("fd=") {
+        // SAFETY: the vmm opened this descriptor for this program, and nothing else here has it.
+        unsafe { std::os::unix::net::UnixStream::from_raw_fd(fd.parse().unwrap()) }
+    } else {
         return;
     };
-    // SAFETY: the vmm opened this descriptor for this program, and nothing else here has it.
-    let session = unsafe { std::os::unix::net::UnixStream::from_raw_fd(fd.parse().unwrap()) };
+    let stays = said("kind=").unwrap() == "stays";
     let slow = Slow {
         kind: said("kind=").unwrap(),
         ..Slow::default()
     };
-    virtax_device::serve_on(session, |_| Ok(slow)).unwrap();
+    // How it ends is seen by the test that runs it.
+    let _ = virtax_device::serve_on(session, |_| Ok(slow));
+    if stays {
+        std::thread::sleep(Duration::from_secs(60));
+    }
 }
 
 fn server(kind: &str) -> Server {
@@ -297,7 +314,7 @@ impl Guest {
     }
 }
 
-fn state(device: &Served) -> anyhow::Result<saved::Device> {
+fn state(device: &mut Served) -> anyhow::Result<saved::Device> {
     let mut state = saved::Device::default();
     device.save_more(&mut state)?;
     Ok(state)
@@ -324,7 +341,7 @@ fn a_request_under_way_is_in_the_state_and_each_fork_answers_it_itself() {
         (3, 2),
         "one of three is under way"
     );
-    let state = state(&original).unwrap();
+    let state = state(&mut original).unwrap();
     let mut processes = vec![guest.answer(1).2];
     let forks: Vec<(Guest, Served)> = (0..3)
         .map(|_| {
@@ -370,7 +387,7 @@ fn a_devices_time_stops_while_its_machine_is_held() {
     guest.ask(600);
     std::thread::sleep(Duration::from_millis(100));
     let at = first.quiesce().unwrap()[0];
-    let state = state(&first).unwrap();
+    let state = state(&mut first).unwrap();
     std::thread::sleep(Duration::from_millis(900));
     let mut second = device("keeps");
     second.restore_more(&state).unwrap();
@@ -397,7 +414,7 @@ fn every_request_is_answered_once_over_many_stops() {
         under_way += at.next_avail.wrapping_sub(at.next_used);
         // Now and then the machine goes on with another program.
         if round % 20 == 0 {
-            let state = state(&device).unwrap();
+            let state = state(&mut device).unwrap();
             device = self::device("keeps");
             device.restore_more(&state).unwrap();
             guest
@@ -425,19 +442,202 @@ fn a_program_that_does_not_give_its_state_is_not_waited_for() {
     let mut device = device("hangs");
     guest.start(&mut device, Activated::ByDriver, None).unwrap();
     let since = Instant::now();
-    let error = device.quiesce().expect_err("no state came");
+    let positions = device.quiesce().expect("the machine is held");
     assert!(since.elapsed() < PATIENCE * 2, "{:?}", since.elapsed());
+    let error = state(&mut device).expect_err("no state came");
     assert!(format!("{error:#}").contains("odd"), "{error:#}");
+    let error = guest
+        .start(&mut device, Activated::AfterPause, positions[0])
+        .expect_err("its session is closed, and what it was in the middle of lost");
+    assert!(error.downcast_ref::<NeedsReset>().is_some(), "{error:#}");
 }
 
 #[test]
 #[ignore = "needs /dev/kvm"]
-fn a_state_too_large_is_refused() {
-    let guest = Guest::new();
+fn a_state_too_large_is_refused_and_its_device_goes_on() {
+    let mut guest = Guest::new();
     let mut device = device("large");
     guest.start(&mut device, Activated::ByDriver, None).unwrap();
-    let error = device.quiesce().expect_err("it is too large");
-    assert!(format!("{error:#}").contains("more to say"), "{error:#}");
+    guest.ask(300);
+    let mut at = None;
+    for _ in 0..2 {
+        at = device.quiesce().expect("the machine is held")[0];
+        let error = state(&mut device).expect_err("it is too large");
+        assert!(format!("{error:#}").contains("more to say"), "{error:#}");
+        guest
+            .start(&mut device, Activated::AfterPause, at)
+            .expect("the device goes on");
+    }
+    assert_eq!(at.unwrap().next_avail, 1, "it was under way at each stop");
+    guest.wait(1);
+    guest.ask(0);
+    guest.wait(2);
+}
+
+#[test]
+#[ignore = "needs /dev/kvm"]
+fn a_reset_after_a_state_was_refused_leaves_no_old_request() {
+    let mut guest = Guest::new();
+    let mut device = device("large");
+    guest.start(&mut device, Activated::ByDriver, None).unwrap();
+    guest.ask(200);
+    device.quiesce().expect("the machine is held");
+    state(&mut device).expect_err("it is too large");
+    // The driver of the next kernel, in memory of its own by now.
+    let _ = device.reset();
+    let mut guest = Guest::new();
+    guest.start(&mut device, Activated::ByDriver, None).unwrap();
+    std::thread::sleep(Duration::from_millis(400));
+    assert_eq!(guest.used(), 0, "a request of before is answered in it");
+    guest.ask(0);
+    guest.wait(1);
+    assert_eq!(guest.answer(0).1, 0, "and the device is as one just made");
+}
+
+#[test]
+#[ignore = "needs /dev/kvm"]
+fn a_device_no_driver_runs_is_in_the_state_too() {
+    let mut guest = Guest::new();
+    let mut original = device("remembers");
+    guest
+        .start(&mut original, Activated::ByDriver, None)
+        .unwrap();
+    for number in 0..3 {
+        guest.ask(0);
+        guest.wait(number + 1);
+    }
+    // The machine restarts, and is captured before its driver is back.
+    let _ = original.reset();
+    let state = state(&mut original).unwrap();
+    assert!(state.served.as_ref().unwrap().state.is_some());
+    let mut fork = device("remembers");
+    fork.restore_more(&state).unwrap();
+    let _ = fork.reset();
+    let mut guest = Guest::new();
+    guest.start(&mut fork, Activated::ByDriver, None).unwrap();
+    guest.ask(0);
+    guest.wait(1);
+    assert_eq!(guest.answer(0).1, 3, "it is the device it was");
+}
+
+#[test]
+#[ignore = "needs /dev/kvm"]
+fn a_program_that_cannot_be_had_back_leaves_the_machine_going() {
+    let mut guest = Guest::new();
+    let mut device = device("dies");
+    guest.start(&mut device, Activated::ByDriver, None).unwrap();
+    guest.ask(0);
+    let since = Instant::now();
+    while device.link.as_ref().is_some_and(|link| !link.gone()) {
+        assert!(since.elapsed() < Duration::from_secs(5), "it does not end");
+        std::thread::sleep(Duration::from_millis(1));
+    }
+    let was = std::mem::replace(
+        &mut device.server.command,
+        vec!["/nowhere/at/all".into(), "{fd}".into()],
+    );
+    let error = guest
+        .start(&mut device, Activated::AfterPause, None)
+        .expect_err("it is gone, and so is its program");
+    assert!(error.downcast_ref::<NeedsReset>().is_some(), "{error:#}");
+    let _ = device.reset();
+    guest
+        .start(&mut device, Activated::ByDriver, None)
+        .expect_err("its program is still not there");
+    device.server.command = was;
+    let _ = device.reset();
+    guest
+        .start(&mut device, Activated::ByDriver, None)
+        .expect("and once it is, a driver that starts it finds it as new");
+}
+
+#[test]
+#[ignore = "needs /dev/kvm"]
+fn a_state_whose_requests_are_not_there_is_refused() {
+    let mut guest = Guest::new();
+    let mut original = device("keeps");
+    guest
+        .start(&mut original, Activated::ByDriver, None)
+        .unwrap();
+    guest.ask(60_000);
+    std::thread::sleep(Duration::from_millis(20));
+    let at = original.quiesce().unwrap()[0];
+    let state = state(&mut original).unwrap();
+    // A copy whose memory has no such request.
+    let other = Guest::new();
+    other
+        .memory
+        .write_slice(&[0xff; 16], GuestAddress(TABLE))
+        .unwrap();
+    let mut fork = device("keeps");
+    fork.restore_more(&state).unwrap();
+    let error = other
+        .start(&mut fork, Activated::FromState, at)
+        .expect_err("the program says that the request is not there");
+    assert!(error.downcast_ref::<NeedsReset>().is_none(), "{error:#}");
+}
+
+#[test]
+#[ignore = "needs /dev/kvm"]
+fn a_program_that_ends_as_its_machine_goes_on_leaves_a_device_that_needs_a_reset() {
+    let guest = Guest::new();
+    let mut device = device("leaves");
+    guest.start(&mut device, Activated::ByDriver, None).unwrap();
+    let at = device.quiesce().unwrap()[0];
+    let error = guest
+        .start(&mut device, Activated::AfterPause, at)
+        .expect_err("it ends as it is told to go on");
+    assert!(error.downcast_ref::<NeedsReset>().is_some(), "{error:#}");
+    let _ = device.reset();
+    guest
+        .start(&mut device, Activated::ByDriver, None)
+        .expect("a driver that starts it finds it as new");
+}
+
+#[test]
+fn a_program_that_hangs_ends_with_its_machine() {
+    let leaving = Arc::new(Leaving::default());
+    let mut device = Served::new(server("stays"), "mch_test", leaving.clone()).unwrap();
+    let program = device.link.as_ref().unwrap().program.child.as_ref();
+    let process = std::path::PathBuf::from(format!("/proc/{}", program.unwrap().id()));
+    assert!(process.exists());
+    leaving.gone();
+    let ending = device.end();
+    assert!(process.exists(), "it does not end by itself");
+    ending.end();
+    assert!(!process.exists(), "the vmm may go now: the program is gone");
+}
+
+#[test]
+fn a_session_at_a_socket_is_where_nobody_else_may_enter() {
+    use std::os::unix::fs::PermissionsExt;
+    let mut server = server("keeps");
+    server.command = server
+        .command
+        .iter()
+        .map(|word| word.replace("fd={fd}", "socket={socket}"))
+        .collect();
+    let leaving = Arc::new(Leaving::default());
+    let mut device = Served::new(server, "mch_test", leaving.clone()).expect("the program runs");
+    let place = device.link.as_ref().unwrap().program.place.clone().unwrap();
+    let mode = std::fs::metadata(&place).unwrap().permissions().mode();
+    assert_eq!(mode & 0o777, 0o700, "{}", place.display());
+    std::fs::write(place.join("session.sock.pid"), "1").expect("as virtiofsd does");
+    leaving.gone();
+    device.end().end();
+    assert!(!place.exists(), "it goes with the device");
+}
+
+#[test]
+fn a_name_that_is_a_path_runs_nothing() {
+    for name in ["", "../link", "a/b", "a b", "\u{e9}", ".", &"a".repeat(64)] {
+        let mut server = server("keeps");
+        server.served = name.into();
+        let error = Served::new(server, "mch_test", Arc::new(Leaving::default()))
+            .err()
+            .expect("it is refused");
+        assert!(format!("{error:#}").contains("name"), "{name}: {error:#}");
+    }
 }
 
 #[test]
@@ -468,7 +668,7 @@ fn a_state_of_another_program_is_refused() {
     let mut device = device("keeps");
     guest.start(&mut device, Activated::ByDriver, None).unwrap();
     device.quiesce().unwrap();
-    let mut state = state(&device).unwrap();
+    let mut state = state(&mut device).unwrap();
     state.served.as_mut().unwrap().by = "other".into();
     let error = self::device("keeps")
         .restore_more(&state)

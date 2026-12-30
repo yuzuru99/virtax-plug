@@ -396,7 +396,7 @@ impl Backend for Net {
         Ok(())
     }
 
-    fn save_more(&self, device: &mut saved::Device) -> anyhow::Result<()> {
+    fn save_more(&mut self, device: &mut saved::Device) -> anyhow::Result<()> {
         device.pairs_used = u32::try_from(lock(&self.used).pairs()).unwrap_or(0);
         Ok(())
     }

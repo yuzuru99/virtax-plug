@@ -22,7 +22,7 @@ use anyhow::Context;
 use kvm_ioctls::{IoEventAddress, NoDatamatch};
 use virtio_queue::{Queue, QueueT};
 use vm_memory::{GuestAddress, GuestMemoryBackend, GuestMemoryMmap, GuestMemoryRegion};
-use vmm_sys_util::eventfd::{EFD_NONBLOCK, EventFd};
+use vmm_sys_util::eventfd::{EFD_CLOEXEC, EFD_NONBLOCK, EventFd};
 
 use super::bus::{read_le, write_le};
 use super::interrupts::{Msix, Routes};
@@ -225,7 +225,7 @@ pub trait Backend: Send {
     fn adopt(&mut self, _saved: &[u8]) -> bool {
         false
     }
-    fn save_more(&self, _device: &mut saved::Device) -> anyhow::Result<()> {
+    fn save_more(&mut self, _device: &mut saved::Device) -> anyhow::Result<()> {
         Ok(())
     }
     fn restore_more(&mut self, _device: &saved::Device) -> anyhow::Result<()> {
@@ -466,7 +466,7 @@ impl Transport {
             windows,
             memory,
             notify: (0..queues)
-                .map(|_| EventFd::new(EFD_NONBLOCK))
+                .map(|_| EventFd::new(EFD_CLOEXEC | EFD_NONBLOCK))
                 .collect::<Result<_, _>>()?,
             backend,
             registered: None,

@@ -19,7 +19,7 @@ use kvm_ioctls::{Kvm, VmFd};
 use tokio::sync::mpsc::UnboundedSender;
 use virtax_machine::{Block, HostFile, Machine, Net, Served};
 use vm_memory::GuestMemoryBackend;
-use vmm_sys_util::eventfd::{EFD_NONBLOCK, EventFd};
+use vmm_sys_util::eventfd::{EFD_CLOEXEC, EFD_NONBLOCK, EventFd};
 
 use crate::assets::Mapping;
 use crate::fitting::{Fittings, Server, Tap};
@@ -1265,7 +1265,7 @@ impl Built {
         steps.mark("chip");
         let routes = Arc::new(Routes::new(vm.clone(), irqchip.messages())?);
 
-        let interrupt = EventFd::new(EFD_NONBLOCK)?;
+        let interrupt = EventFd::new(EFD_CLOEXEC | EFD_NONBLOCK)?;
         vm.register_irqfd(&interrupt, arch::SERIAL_INTERRUPT)?;
         let port = serial::Port::new(interrupt.try_clone()?, out.clone());
         let serial = Arc::new(Mutex::new(port));

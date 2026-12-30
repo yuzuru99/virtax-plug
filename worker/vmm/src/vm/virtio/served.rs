@@ -14,16 +14,19 @@ use std::fs::File;
 use std::io::{Read, Write};
 use std::net::Shutdown;
 use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
+use std::os::unix::fs::DirBuilderExt;
 use std::os::unix::net::UnixStream;
+use std::path::PathBuf;
 use std::process::{Child, Command};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
+use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
 use anyhow::Context;
 use vhost::VhostBackend;
 use vhost::vhost_user::message::{
-    VhostTransferStateDirection, VhostTransferStatePhase, VhostUserConfigFlags,
+    VhostTransferStateDirection, VhostTransferStatePhase, VhostUserConfigFlags, VhostUserHeaderFlag,
 };
 use vhost::vhost_user::{
     Error as Broken, Frontend, FrontendReqHandler, HandlerResult, VhostUserFrontend,
@@ -134,7 +137,7 @@ impl VhostUserFrontendReqHandler for Told {
 /// the machine.
 struct Bound {
     answered: Option<std::sync::mpsc::Sender<()>>,
-    waiting: Option<std::thread::JoinHandle<()>>,
+    waiting: Option<JoinHandle<()>>,
 }
 
 impl Bound {
@@ -194,42 +197,82 @@ struct Link {
 struct Program {
     name: String,
     child: Option<Child>,
-    /// Where it listens, taken away with it.
-    socket: Option<std::path::PathBuf>,
+    /// The directory it listens in, its own, taken away with it and with
+    /// whatever it left there.
+    place: Option<PathBuf>,
 }
 
-impl Drop for Program {
-    fn drop(&mut self) {
-        if let Some(socket) = self.socket.take() {
-            let _ = std::fs::remove_file(socket);
+impl Program {
+    /// Waits for its end off the machine's way, once its session is closed,
+    /// which ends a program that serves one; one that stays is ended.
+    fn leave(&mut self) -> Option<JoinHandle<()>> {
+        if let Some(place) = self.place.take() {
+            let _ = std::fs::remove_dir_all(place);
         }
-        let Some(mut child) = self.child.take() else {
-            return;
-        };
+        let mut child = self.child.take()?;
         let name = std::mem::take(&mut self.name);
-        // Its session is closed by now, which ends a program that serves one:
-        // it is waited for off the machine's way, and ended if it stays.
-        let _ = std::thread::Builder::new()
+        std::thread::Builder::new()
             .name("virtax-last".into())
             .spawn(move || {
                 let until = Instant::now() + LAST;
                 while Instant::now() < until {
                     match child.try_wait() {
-                        Ok(None) => std::thread::sleep(Duration::from_millis(5)),
+                        Ok(None) => std::thread::sleep(Duration::from_millis(1)),
                         _ => return,
                     }
                 }
                 tracing::warn!(device = %name, "a device's program stays after its machine: it is ended");
                 let _ = child.kill();
                 let _ = child.wait();
-            });
+            })
+            .ok()
     }
 }
 
-static SOCKETS: AtomicU64 = AtomicU64::new(0);
+impl Drop for Program {
+    fn drop(&mut self) {
+        self.leave();
+    }
+}
+
+static PLACES: AtomicU64 = AtomicU64::new(0);
+
+/// A new directory nobody else may enter: what listens in it is the program
+/// this vmm runs.
+fn place() -> anyhow::Result<PathBuf> {
+    let mut last = None;
+    for _ in 0..64 {
+        let place = std::env::temp_dir().join(format!(
+            "virtax-device-{}-{}",
+            std::process::id(),
+            PLACES.fetch_add(1, Ordering::Relaxed)
+        ));
+        match std::fs::DirBuilder::new().mode(0o700).create(&place) {
+            Ok(()) => return Ok(place),
+            // Of a vmm that had this number before, or somebody else's.
+            Err(error) => last = Some(error),
+        }
+    }
+    let error = last.unwrap_or_else(std::io::Error::last_os_error);
+    Err(error).context("cannot make a directory for a device program's socket")
+}
+
+/// Whether a device may have this name: its program is told it, and may make
+/// a path of it.
+fn named(name: &str) -> bool {
+    (1..=63).contains(&name.len())
+        && name
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || byte == b'-' || byte == b'_')
+}
 
 /// Runs `server`'s program for the machine `machine`, and gives its session.
 fn run(server: &Server, machine: &str) -> anyhow::Result<(UnixStream, Program)> {
+    anyhow::ensure!(
+        named(server.served.as_str()),
+        "{:?} is no name for a device a program serves: letters, digits, hyphens and underscores, 63 at most",
+        server.served.as_str()
+    );
     let (path, arguments) = server
         .command
         .split_first()
@@ -245,13 +288,15 @@ fn run(server: &Server, machine: &str) -> anyhow::Result<(UnixStream, Program)> 
     // of ours between a fork and its exec, so the vmm is never forked, and none
     // of its memory is taken from its machine's sight for it.
     const SESSION: i32 = 0;
-    let socket = by_socket.then(|| {
-        std::env::temp_dir().join(format!(
-            "virtax-device-{}-{}.sock",
-            std::process::id(),
-            SOCKETS.fetch_add(1, Ordering::Relaxed)
-        ))
-    });
+    let mut program = Program {
+        name: server.served.to_string(),
+        child: None,
+        place: match by_socket {
+            true => Some(place()?),
+            false => None,
+        },
+    };
+    let socket = (program.place.as_ref()).map(|place| place.join("session.sock"));
     let mut command = Command::new(path);
     command.args(arguments.iter().map(|argument| {
         let argument = argument
@@ -271,15 +316,12 @@ fn run(server: &Server, machine: &str) -> anyhow::Result<(UnixStream, Program)> 
         command.stdin(std::process::Stdio::null());
         None
     };
-    let child = command
-        .spawn()
-        .with_context(|| format!("cannot run the device program {} ({path})", server.by))?;
+    program.child = Some(
+        command
+            .spawn()
+            .with_context(|| format!("cannot run the device program {} ({path})", server.by))?,
+    );
     drop(command);
-    let mut program = Program {
-        name: server.served.to_string(),
-        child: Some(child),
-        socket: socket.clone(),
-    };
     let stream = match (ours, socket) {
         (Some(ours), _) => ours,
         (None, Some(socket)) => {
@@ -339,6 +381,10 @@ impl Link {
                     | VhostUserProtocolFeatures::RESET_DEVICE
                     | VhostUserProtocolFeatures::DEVICE_STATE);
             frontend.set_protocol_features(protocol)?;
+            if protocol.contains(VhostUserProtocolFeatures::REPLY_ACK) {
+                // What it does not take is known here, and not at its end.
+                frontend.set_hdr_flags(VhostUserHeaderFlag::NEED_REPLY);
+            }
         }
         let queues = match server.queues {
             Some(queues) => queues,
@@ -513,15 +559,27 @@ impl Link {
     }
 }
 
-impl Drop for Link {
-    fn drop(&mut self) {
+impl Link {
+    fn close(&self) {
         self.closing.store(true, Ordering::Release);
         let _ = self.session.shutdown(Shutdown::Both);
         if let Some(listening) = &self.listening {
             let _ = listening.shutdown(Shutdown::Both);
         }
-        // `program` ends after its session, as the fields drop in order.
-        let _ = &self.program;
+    }
+
+    /// Ends the session and its program for good; what waits for the
+    /// program's end.
+    fn last(mut self) -> Option<JoinHandle<()>> {
+        self.close();
+        self.program.leave()
+    }
+}
+
+impl Drop for Link {
+    fn drop(&mut self) {
+        // `program` ends after its session, as the fields drop after this.
+        self.close();
     }
 }
 
@@ -656,9 +714,12 @@ pub struct Served {
     machine: String,
     link: Option<Link>,
     started: Vec<Started>,
-    /// What the program said of itself at the last stop: kept until its
-    /// queues start again.
-    kept: Option<Vec<u8>>,
+    /// Whether the program's device is another than one just made: its queues
+    /// ran, or it took a state back. Until it is reset.
+    ran: bool,
+    /// What the program said of itself at the last stop, or why it said
+    /// nothing: kept until its queues start again.
+    kept: Option<Result<Vec<u8>, String>>,
     changes: Option<Changes>,
     /// What the machine was last shown, for a device whose program is gone.
     shown: Arc<Shown>,
@@ -693,6 +754,7 @@ impl Served {
             server,
             leaving,
             started: Vec::new(),
+            ran: false,
             kept: None,
             changes: None,
         })
@@ -701,6 +763,7 @@ impl Served {
     /// Runs the program afresh: the device is then as one just made.
     fn again(&mut self) -> anyhow::Result<()> {
         self.started.clear();
+        self.ran = false;
         self.kept = None;
         self.link = None;
         let mut link = Link::open(&self.server, &self.machine)?;
@@ -723,6 +786,23 @@ impl Served {
 
     fn there(&mut self) -> Option<&mut Link> {
         self.link.as_mut().filter(|link| !link.gone())
+    }
+
+    /// What the program, its queues stopped, says it is in the middle of:
+    /// `None` where it has no way to say.
+    fn ask(&mut self) -> Option<Result<Vec<u8>, String>> {
+        let link = self.link.as_mut().filter(|link| link.keeps_state())?;
+        let began = Instant::now();
+        let said = link.save();
+        match &said {
+            Ok(state) => {
+                tracing::debug!(device = %self.server.served, bytes = state.len(), took_us = began.elapsed().as_micros(), "a device's program said its state");
+            }
+            Err(error) => {
+                tracing::error!(device = %self.server.served, error = format!("{error:#}"), "a device's program does not give its state");
+            }
+        }
+        Some(said.map_err(|error| format!("{error:#}")))
     }
 
     /// Stops every started queue, and says where each stands: what the
@@ -758,6 +838,7 @@ impl Served {
             anyhow::bail!("the device's program is not there");
         };
         let _bound = link.bound()?;
+        self.ran = true;
         let mut features = activation.features;
         if link.protocol.bits() != 0 {
             features |= PROTOCOL_FEATURES;
@@ -845,39 +926,61 @@ impl Backend for Served {
             // A program that ended took what it was in the middle of with it:
             // run afresh, it is the same device for a driver that starts it,
             // and another for one that goes on with it.
-            self.again()?;
-            if activation.activated != Activated::ByDriver && !self.server.stateless {
+            let again = self.again();
+            let goes_on = activation.activated != Activated::ByDriver;
+            if goes_on && !self.server.stateless {
+                // One that cannot be run now is had back at the reset.
+                if let Err(error) = again {
+                    tracing::error!(device = %self.server.served, error = format!("{error:#}"), "a device's program cannot be run afresh");
+                }
                 return Err(NeedsReset(format!(
                     "the program of {} ended, and what it was in the middle of is lost with it",
                     self.server.served
                 ))
                 .into());
             }
+            again?;
         }
-        self.begin(&activation)
+        let Err(error) = self.begin(&activation) else {
+            return Ok(());
+        };
+        // Not every queue runs: none does, until its driver starts it anew.
+        if self.stop().is_err() {
+            self.link = None;
+        }
+        match activation.activated {
+            Activated::ByDriver | Activated::FromState => Err(error),
+            Activated::AfterPause => Err(NeedsReset(format!(
+                "the program of {} does not go on where it was: {error:#}",
+                self.server.served
+            ))
+            .into()),
+        }
     }
 
+    /// Never fails: a program that does not stop, or does not say what it is
+    /// in the middle of, has the machine's state refused where it is taken
+    /// ([`Self::save_more`]), and the machine goes on.
     fn quiesce(&mut self) -> anyhow::Result<Positions> {
-        let positions = self.stop()?;
-        if let Some(link) = self.link.as_mut()
-            && link.keeps_state()
-        {
-            let began = Instant::now();
-            let state = link.save().with_context(|| {
-                format!(
-                    "the program of {} does not give its state",
-                    self.server.served
-                )
-            })?;
-            tracing::debug!(device = %self.server.served, bytes = state.len(), took_us = began.elapsed().as_micros(), "a device's program said its state");
-            self.kept = Some(state);
+        self.kept = None;
+        match self.stop() {
+            Ok(positions) => {
+                self.kept = self.ask();
+                Ok(positions)
+            }
+            Err(error) => {
+                let error = format!("{error:#}");
+                tracing::error!(device = %self.server.served, error, "a device's program does not stop its queues: it is taken as gone");
+                self.link = None;
+                self.kept = Some(Err(error));
+                Ok(vec![None; usize::from(self.queues)])
+            }
         }
-        Ok(positions)
     }
 
     fn reset(&mut self) -> Ending {
         self.kept = None;
-        let ran = !self.started.is_empty();
+        let ran = std::mem::take(&mut self.ran);
         if let Err(error) = self.stop() {
             tracing::warn!(device = %self.server.served, error = format!("{error:#}"), "a device's program does not stop its queues at a reset");
             self.link = None;
@@ -921,8 +1024,13 @@ impl Backend for Served {
             }
         }
         self.started.clear();
-        self.link = None;
-        Ending::default()
+        let mut ending = Ending::default();
+        // Waited for: a vmm that went before it would leave a program that
+        // hangs behind.
+        if let Some(waiting) = self.link.take().and_then(Link::last) {
+            ending.join(waiting);
+        }
+        ending
     }
 
     fn watch(&mut self, changes: Changes) {
@@ -934,17 +1042,30 @@ impl Backend for Served {
         self.changes = Some(changes);
     }
 
-    fn save_more(&self, device: &mut saved::Device) -> anyhow::Result<()> {
+    fn save_more(&mut self, device: &mut saved::Device) -> anyhow::Result<()> {
         let running = device.transport.as_ref().is_some_and(super::runs);
+        // A device no driver runs was not stopped with the others, and has
+        // what it keeps over a reset. It is asked each time: what its driver
+        // writes into its configuration may change it.
+        let kept = match self.kept.clone() {
+            None if self.there().is_some() => self.ask(),
+            kept => kept,
+        };
+        let state = kept.transpose().map_err(|error| {
+            anyhow::anyhow!(
+                "the program of {} does not give its state: {error}",
+                self.server.served
+            )
+        })?;
         anyhow::ensure!(
-            self.kept.is_some() || self.server.stateless || !running,
+            state.is_some() || self.server.stateless || !running,
             "the device program {} has no way to say what it is in the middle of (vhost-user's DEVICE_STATE), and is not said to be stateless: its machine's state cannot be taken",
             self.server.by
         );
         device.served = Some(saved::Served {
             by: self.server.by.to_string(),
             device: u32::from(self.server.device),
-            state: self.kept.clone(),
+            state,
         });
         Ok(())
     }
@@ -977,6 +1098,7 @@ impl Backend for Served {
             "the device program {} takes no state back, and the machine's has one of it",
             self.server.by
         );
+        self.ran = true;
         link.load(state).with_context(|| {
             format!(
                 "the device program {} does not take back the state of {} bytes it once gave",

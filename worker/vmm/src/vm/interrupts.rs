@@ -5,7 +5,7 @@ use std::sync::{Arc, Mutex};
 
 use kvm_bindings::KvmIrqRouting;
 use kvm_ioctls::VmFd;
-use vmm_sys_util::eventfd::{EFD_NONBLOCK, EventFd};
+use vmm_sys_util::eventfd::{EFD_CLOEXEC, EFD_NONBLOCK, EventFd};
 
 use super::arch;
 use super::bus::{lock, read_le, write_le};
@@ -72,7 +72,7 @@ impl Routes {
         // a vector's own irqfd is registered only once it is deliverable (see
         // Msix::sync), and a machine whose KVM takes none is refused now, as
         // its first device was.
-        let probe = EventFd::new(EFD_NONBLOCK)?;
+        let probe = EventFd::new(EFD_CLOEXEC | EFD_NONBLOCK)?;
         routes
             .vm
             .register_irqfd(&probe, PINS)
@@ -291,7 +291,7 @@ impl Msix {
         let gsis: Vec<u32> = (0..count).map(|_| routes.allocate()).collect();
         let mut vectors = Vec::with_capacity(gsis.len());
         for &gsi in &gsis {
-            match EventFd::new(EFD_NONBLOCK) {
+            match EventFd::new(EFD_CLOEXEC | EFD_NONBLOCK) {
                 Ok(event) => vectors.push(Vector { gsi, event }),
                 Err(error) => {
                     routes.release(gsis);
