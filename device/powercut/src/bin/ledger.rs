@@ -8,6 +8,9 @@
 //! A request that was lost never ends; one answered twice, or in the wrong
 //! machine, is found in the counts, in what was read back, or by the
 //! machine's own driver.
+//!
+//! With `--moves` one machine is not forked but moved, between two workers,
+//! again and again while it runs, and the same account is kept.
 
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -52,6 +55,12 @@ struct Arguments {
     /// What is decided at random is the same for the same seed.
     #[arg(long, default_value_t = 1)]
     seed: u64,
+    /// Moves one machine this many times between two workers instead, the
+    /// first of them this one.
+    #[arg(long, value_name = "TIMES", requires = "between")]
+    moves: Option<usize>,
+    #[arg(long, num_args = 2, value_names = ["HERE", "THERE"])]
+    between: Option<Vec<String>>,
 }
 
 /// A machine that keeps its account, on its own.
@@ -172,7 +181,7 @@ async fn main() -> anyhow::Result<std::process::ExitCode> {
     let arguments = Arguments::parse();
     let lab = Lab::new(Client::from_env().await?, 1, 256);
     let done = tokio::select! {
-        done = keep(&arguments, &lab) => done,
+        done = run(&arguments, &lab) => done,
         _ = tokio::signal::ctrl_c() => Err(anyhow::anyhow!("stopped before it was done")),
     };
     lab.sweep().await;
@@ -182,13 +191,15 @@ async fn main() -> anyhow::Result<std::process::ExitCode> {
     })
 }
 
-/// Starts a machine that keeps its account, with nothing before it.
-async fn first(
+/// A machine that has the script and a disk that takes its time, and the
+/// disk's counts so far.
+async fn ready(
     arguments: &Arguments,
     lab: &Lab,
-) -> anyhow::Result<(Line, UnboundedReceiver<Told>, [u64; 3])> {
+    on: Option<&str>,
+) -> anyhow::Result<(Guest, [u64; 3], String)> {
     let base: DiskId = arguments.base.as_str().into();
-    let guest = lab.boot(&base, "ledger").await?;
+    let guest = lab.boot_on(&base, "ledger", on).await?;
     guest
         .run(
             &format!("cat > /root/ledger.py <<'PY'\n{SCRIPT}\nPY\nsync"),
@@ -203,11 +214,20 @@ async fn first(
             arguments.delay[0], arguments.delay[1]
         ))
         .await?;
-    let (tell, told) = unbounded_channel();
     let command = format!(
-        "exec python3 /root/ledger.py {} {}",
+        "python3 /root/ledger.py {} {}",
         arguments.requests, arguments.threads
     );
+    Ok((guest, before, command))
+}
+
+/// Starts a machine that keeps its account, with nothing before it.
+async fn first(
+    arguments: &Arguments,
+    lab: &Lab,
+) -> anyhow::Result<(Line, UnboundedReceiver<Told>, [u64; 3])> {
+    let (guest, before, command) = ready(arguments, lab, None).await?;
+    let (tell, told) = unbounded_channel();
     guest.start(WORK, &command, tell).await?;
     let line = Line {
         guest,
@@ -215,6 +235,78 @@ async fn first(
         from: before[0] + before[1],
     };
     Ok((line, told, before))
+}
+
+async fn run(arguments: &Arguments, lab: &Lab) -> anyhow::Result<usize> {
+    match (arguments.moves, arguments.between.as_deref()) {
+        (Some(moves), Some([here, there])) => moved(arguments, lab, moves, here, there).await,
+        _ => keep(arguments, lab).await,
+    }
+}
+
+/// Moves a machine between `here` and `there` while it keeps its account.
+/// The disk's program is asked only while it is here, where its socket is.
+async fn moved(
+    arguments: &Arguments,
+    lab: &Lab,
+    moves: usize,
+    here: &str,
+    there: &str,
+) -> anyhow::Result<usize> {
+    let (guest, before, command) = ready(arguments, lab, Some(here)).await?;
+    // A call into a machine breaks when it moves: what the account comes to
+    // is read from a file.
+    const SAID: &str = "/root/ledger.out";
+    guest
+        .run(&format!("nohup {command} > {SAID} 2>&1 & sleep 0.3"), "")
+        .await?
+        .well("starting the account")?;
+    let began = Instant::now();
+    let mut dice = Dice(arguments.seed.wrapping_mul(0x9e37_79b9_7f4a_7c15) | 1);
+    let (mut under, mut looked) = (0, 0);
+    // It ends here, so an odd number of moves is made even.
+    let moves = moves.next_multiple_of(2);
+    for turn in 0..moves {
+        tokio::time::sleep(Duration::from_micros(dice.below(500_000))).await;
+        if turn % 2 == 0 {
+            under += counts(&guest).await?[2];
+            looked += 1;
+        }
+        guest
+            .move_to(if turn % 2 == 0 { there } else { here })
+            .await?;
+    }
+    let took = began.elapsed();
+    let (tell, told) = unbounded_channel();
+    let since = Instant::now();
+    while since.elapsed() < PATIENCE {
+        let said = guest.run(&format!("cat {SAID}"), "").await?.wrote;
+        if said.contains("wrote ") {
+            for line in said.lines() {
+                let _ = tell.send(Told::Wrote(line.to_owned()));
+            }
+            let _ = tell.send(Told::Ended(Some(0)));
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(200)).await;
+    }
+    let line = Line {
+        guest,
+        deep: 0,
+        from: before[0] + before[1],
+    };
+    let account = settle(line, told, before).await?;
+    println!(
+        "{moves} moves between {here} and {there} in {:.1} s, with {:.0} requests under way at one",
+        took.as_secs_f64(),
+        under as f64 / f64::from(looked.max(1))
+    );
+    println!("{} requests were made and answered", account.requests);
+    println!("{} wrong", account.wrong.len());
+    for what in account.wrong.iter().take(20) {
+        println!("  {what}");
+    }
+    Ok(account.wrong.len())
 }
 
 async fn keep(arguments: &Arguments, lab: &Lab) -> anyhow::Result<usize> {

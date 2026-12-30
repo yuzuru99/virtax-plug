@@ -86,6 +86,16 @@ fn converse(stream: &UnixStream, saying: &Sender<Said>, waker: &Waker) -> anyhow
     Ok(())
 }
 
+/// Says `line` to the device that listens at `path`, and gives its answer.
+pub fn tell(path: &Path, line: &str) -> anyhow::Result<String> {
+    let mut stream = UnixStream::connect(path)
+        .with_context(|| format!("no device listens at {}", path.display()))?;
+    writeln!(stream, "{line}")?;
+    let mut answer = String::new();
+    BufReader::new(stream).read_line(&mut answer)?;
+    Ok(answer.trim_end().to_owned())
+}
+
 /// A state being written.
 #[derive(Default)]
 pub struct Out(pub Vec<u8>);

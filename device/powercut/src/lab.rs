@@ -142,18 +142,29 @@ impl Lab {
 
     /// A machine that boots from a copy of `base`, with a new disk.
     pub async fn boot(&self, base: &DiskId, name: &str) -> anyhow::Result<Guest> {
+        self.boot_on(base, name, None).await
+    }
+
+    /// As [`Lab::boot`], on the worker `on`.
+    pub async fn boot_on(
+        &self,
+        base: &DiskId,
+        name: &str,
+        on: Option<&str>,
+    ) -> anyhow::Result<Guest> {
         let boot = self.client.disk(base).copy().wait().await?;
-        let machine = self
+        let mut machine = self
             .client
             .machines()
             .create_oci(&boot.id, self.size.clone())
             .name(name)
             .command(["sleep"])
             .args(["infinity"])
-            .served(Served::new(DISK, PROGRAM))
-            .wait()
-            .await?;
-        Ok(self.guest(arrived(machine)?))
+            .served(Served::new(DISK, PROGRAM));
+        if let Some(on) = on {
+            machine = machine.on(on);
+        }
+        Ok(self.guest(arrived(machine.wait().await?)?))
     }
 
     /// A machine that goes on from `point`, in the middle of what it did.
@@ -329,6 +340,13 @@ impl Guest {
         };
         gone.abort();
         Ok(ran)
+    }
+
+    /// Moves the machine to the worker `to` while it runs, and waits until it
+    /// runs there.
+    pub async fn move_to(&self, to: &str) -> anyhow::Result<()> {
+        arrived(self.machine().move_().to(to).wait().await?)?;
+        Ok(())
     }
 
     /// Ends the machine, and its disk with it.

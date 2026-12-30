@@ -10,7 +10,8 @@
 //! way has the disk in its point with the flush under way in it, and each
 //! machine started from there is told its own end.
 //!
-//! What it is told, a line at a time, each answered with what it is now:
+//! What it is told, a line at a time (`fickle tell MACHINE DEVICE WORDS` says
+//! one), each answered with what it is now:
 //!
 //! - `delay MS`, `delay MS MS`: each read and write is answered this much
 //!   later, or some time between the two, so that they end in another order
@@ -704,6 +705,14 @@ impl Device for Fickle {
 }
 
 fn main() -> anyhow::Result<()> {
+    // `fickle tell MACHINE DEVICE WORDS...`, for a person at the worker.
+    let words: Vec<String> = std::env::args().skip(1).collect();
+    if let [tell, machine, device, line @ ..] = words.as_slice()
+        && tell == "tell"
+    {
+        println!("{}", virtax_devices::tell(&socket("fickle", machine, device), &line.join(" "))?);
+        return Ok(());
+    }
     let machine = argument("--machine").context("--machine names the machine")?;
     let device = argument("--device").context("--device names the device")?;
     let mib: u64 = argument("--mib").map_or(Ok(64), |mib| mib.parse())?;
