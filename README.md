@@ -201,9 +201,9 @@ $ ledger --base DISK --moves 100 --between worker-0 worker-1 --requests 900000
 
 ## Under the hood
 
-**In the monitor.** [`served.rs`](worker/vmm/src/vm/virtio/served.rs) is a front end for any vhost-user device. It starts the program, checks what it says of itself, and shows it on the machine's PCI bus. At a capture it stops the program's queues and asks for its state through vhost-user's `DEVICE_STATE`. The state and the queues' places go into the machine's saved state, next to those of Virtax's own devices. In a fork, a new program is given the state before any queue starts. No answer of a program is waited for longer than five seconds, so one that hangs does not hold its machine.
+**In the monitor.** [`served.rs`](worker/vmm/src/vm/virtio/served.rs) is a front end for any vhost-user device. It starts the program, checks what it says of itself, and shows it on the machine's PCI bus. At a capture it stops the program's queues and asks for its state through vhost-user's `DEVICE_STATE`. The state and the queues' places go into the machine's saved state, next to those of Virtax's own devices. In a fork, a new program is given the state before any queue starts. Each thing asked of a program is waited for at most five seconds, so one that hangs does not hold its machine. If it does not give its state, the machine goes on, and `vx machine get` says why the capture does not go through.
 
-**In the program.** [`virtax-device`](device/src/lib.rs) does not drain a queue when it is stopped. The requests it took and did not answer are tickets in its state, by their place in the queue. A driver leaves what it gave the device alone until it is answered, so the same ticket opens the same request in any copy of that memory.
+**In the program.** [`virtax-device`](device/src/lib.rs) does not drain a queue when it is stopped. The requests it took and did not answer are tickets in its state, by their place in the queue. A driver leaves what it gave the device alone until it is answered, so the same ticket opens the same request in any copy of that memory. A machine cannot have a device hold more than a queue has places for, nor more than 64 MiB in one request.
 
 **In the cluster.** A worker reports which programs it has. The cluster places a machine, starts it from a point, wakes it or moves it only where they are, and when no worker has one, the refusal says which. This waits for all of the cluster's nodes to know it: rules 15.
 
@@ -222,7 +222,7 @@ $ ledger --base DISK --moves 100 --between worker-0 worker-1 --requests 900000
 
 ## What is new
 
-Everything in the table above, on top of Virtax 0.1.26: about 2,200 lines in the platform, 4,400 in `device/`, and 1,000 of tests. Virtax had two kinds of device, block and net, both its own, and finishes their requests before a capture is done.
+Everything in the table above, on top of Virtax 0.1.26: about 2,350 lines in the platform, 4,500 in `device/`, and 1,300 of tests. Virtax had two kinds of device, block and net, both its own, and finishes their requests before a capture is done.
 
 What others do, as far as we could find:
 
@@ -241,7 +241,9 @@ cargo build --release -p virtax-control -p virtax-worker -p virtax-vmm -p virtax
 sudo device/install                  # puts them in place of the installed ones, and lists fickle
 ```
 
-The cluster takes up served devices once all its nodes run this build and its rules are raised, by itself after a while (`raise_after` in the nodes' configuration says how long).
+The last step replaces the machines' monitors too, so it changes nothing while a machine runs on the server: stop them first.
+
+The cluster takes up served devices once all its nodes run this build and its rules are raised. That happens by itself after an hour, and `vx node list` then shows `fickle`. With `raise_after = 10` under `[common]` in `control.toml`, `worker.toml` and `ingress.toml` in `/etc/virtax`, and those three services restarted, it takes ten seconds.
 
 ```sh
 # A disk with git, sqlite3 and python3 for the scenarios to boot from.
@@ -267,9 +269,9 @@ cargo test -p virtax-device -p virtax-powercut
 sudo -E cargo test -p virtax-vmm --lib -- --ignored served     # needs /dev/kvm
 ```
 
-The second is eight tests of the monitor's side against a program that runs as a worker's would: a request under way in three forks, a device's clock over a hold, every request answered once over 200 stops, and programs that hang, say too much, or end.
+The first has a machine that means harm put on a queue what no driver would. The second is thirteen tests of the monitor's side against a program that runs as a worker's would: a request under way in three forks, a device's clock over a hold, every request answered once over 200 stops, and programs that hang, say too much, or end at the worst moment.
 
-Virtax's own suite passes with the change: 291 tests of the monitor and 104 that need KVM, 1,247 of the cluster's library, and some 2,800 of the worker, storage, control plane, SDK and `vx`. One was not run: it needs `pebble`, which our server had not. The suite was worth having. One of its KVM tests failed beside ours and never alone, and showed that starting a device's program forked the monitor, which takes private memory out of the machine's sight. It is started without a fork now.
+Virtax's own suite passes with the change: 290 tests of the monitor and 109 that need KVM, 1,250 of the cluster's library, and some 2,800 of the worker, storage, control plane, SDK and `vx`. One was not run: it needs `pebble`, which our server had not. The suite was worth having. One of its KVM tests failed beside ours and never alone, and showed that starting a device's program forked the monitor, which takes private memory out of the machine's sight. It is started without a fork now.
 
 ## What it does not do
 
