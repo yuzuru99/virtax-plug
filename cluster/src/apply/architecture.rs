@@ -38,6 +38,7 @@ pub fn has_of(member: &proto::Member) -> Has {
     member.has.clone().unwrap_or(Has {
         architecture: Architecture::X8664 as i32,
         interrupt_controllers: Vec::new(),
+        device_programs: Vec::new(),
     })
 }
 
@@ -178,6 +179,21 @@ pub fn covers(has: &Has, needs: Needs) -> Vec<Lacking> {
         }],
         _ => Vec::new(),
     }
+}
+
+/// The device programs of `programs` that `has` has not, from the fifteenth
+/// rules: each one a device of the machine is served by.
+pub fn lacks_programs(has: &Has, programs: &[String]) -> Vec<Lacking> {
+    programs
+        .iter()
+        .filter(|program| !has.device_programs.contains(program))
+        .map(|program| Lacking {
+            key: Some(lacking::Key::DeviceProgram(model::DeviceProgramLacking {
+                has: has.device_programs.clone(),
+                needs: program.clone(),
+            })),
+        })
+        .collect()
 }
 
 /// An architecture as the spec writes it.

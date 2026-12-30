@@ -212,6 +212,8 @@ message NewDevice {
   oneof kind {
     virtax.machine.BlockDevice block = 1;
     NewNet net = 2;
+    // From rules 15.
+    virtax.machine.ServedDevice served = 3;
   }
 }
 

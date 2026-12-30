@@ -1,0 +1,22 @@
+[package]
+name = "virtax-device"
+description = "Write a device for a Virtax machine: a program whose state is captured, forked and moved with the machine"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+license = "Apache-2.0"
+
+[dependencies]
+anyhow.workspace = true
+libc.workspace = true
+vhost = { workspace = true, features = ["vhost-user-backend"] }
+virtio-queue.workspace = true
+vm-memory.workspace = true
+vmm-sys-util.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true
+
+[lints]
+workspace = true

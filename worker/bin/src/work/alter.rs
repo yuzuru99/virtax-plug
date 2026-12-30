@@ -11,7 +11,7 @@ use super::{Hand, STILL_AFTER, durable, lock, phase, refused};
 use crate::cluster::Cluster;
 use crate::link::Order;
 use crate::names::*;
-use crate::state::{Change, Disk, Machine, Net, Phase, Point, State};
+use crate::state::{Change, Disk, Machine, Net, Phase, Point, Served, State};
 use crate::vmm::Processes;
 use crate::waiting::{self, Source};
 
@@ -21,6 +21,7 @@ pub struct Has {
     pub memory: u64,
     pub blocks: Vec<Disk>,
     pub nets: Vec<Net>,
+    pub served: Vec<Served>,
 }
 
 #[derive(Debug, Default)]
@@ -58,6 +59,14 @@ impl From<&machine::Machine> for Has {
                     routes: Vec::new(),
                 })
                 .collect(),
+            served: held
+                .served
+                .iter()
+                .map(|served| Served {
+                    name: served.name.as_str().into(),
+                    by: served.by.clone(),
+                })
+                .collect(),
         }
     }
 }
@@ -65,6 +74,7 @@ impl From<&machine::Machine> for Has {
 enum Device<'a> {
     Block(&'a Disk),
     Net(&'a Net),
+    Served(&'a Served),
 }
 
 enum Told {
@@ -101,6 +111,8 @@ impl Told {
                 .nets
                 .iter()
                 .any(|set| NetName::from(set.net.as_str()) == net.name),
+            // Init is told nothing of it: the machine's kernel finds it.
+            (Self::Answered(_), Device::Served(_)) => true,
         }
     }
 }
@@ -133,6 +145,15 @@ impl<C: Cluster, P: Processes> Hand<C, P> {
             .nets
             .iter()
             .any(|net| !had.nets.iter().any(|held| held.name == net.name))
+        {
+            return true;
+        }
+        if wanted.shape.served.len() != had.served.len()
+            || wanted
+                .shape
+                .served
+                .iter()
+                .any(|served| !had.served.contains(served))
         {
             return true;
         }
@@ -211,6 +232,16 @@ impl<C: Cluster, P: Processes> Hand<C, P> {
                 .await
                 .with_context(|| format!("net {} cannot be taken away", net.name))?;
         }
+        for served in had
+            .served
+            .iter()
+            .filter(|served| !wanted.shape.served.contains(served))
+        {
+            tracing::info!(%id, device = %served.name, by = %served.by, "the device leaves the machine");
+            self.unplug(id, &Device::Served(served))
+                .await
+                .with_context(|| format!("device {} cannot be taken away", served.name))?;
+        }
         let told = self.answered(wanted);
         for disk in had
             .blocks
@@ -260,6 +291,17 @@ impl<C: Cluster, P: Processes> Hand<C, P> {
             added
                 .await
                 .with_context(|| format!("net {} cannot be added", net.name))?;
+        }
+        for served in wanted
+            .shape
+            .served
+            .iter()
+            .filter(|served| !has.served.iter().any(|held| held.name == served.name))
+        {
+            tracing::info!(%id, device = %served.name, by = %served.by, "the device comes to the machine");
+            self.plug(id, Plug::Served(served))
+                .await
+                .with_context(|| format!("device {} cannot be added", served.name))?;
         }
         let coming: Vec<Disk> = wanted
             .disks
@@ -662,6 +704,13 @@ impl<C: Cluster, P: Processes> Hand<C, P> {
                     }),
                     tap,
                 }),
+                Plug::Served(served) => vmm::plug_request::Plug::Served(vmm::PlugServed {
+                    served: Some(machine::Served {
+                        name: served.name.0.clone(),
+                        by: served.by.clone(),
+                    }),
+                    server: Some(self.parts.paths.devices.server(&served.name.0, &served.by)?),
+                }),
             }),
         };
         let running = self
@@ -684,6 +733,9 @@ impl<C: Cluster, P: Processes> Hand<C, P> {
             unplug: Some(match device {
                 Device::Block(disk) => vmm::unplug_request::Unplug::Block(disk.name.0.clone()),
                 Device::Net(net) => vmm::unplug_request::Unplug::Net(net.name.0.clone()),
+                Device::Served(served) => {
+                    vmm::unplug_request::Unplug::Served(served.name.0.clone())
+                }
             }),
         };
         let running = self
@@ -705,6 +757,10 @@ impl<C: Cluster, P: Processes> Hand<C, P> {
                 match device {
                     Device::Block(disk) => running.has.blocks.retain(|held| held.name != disk.name),
                     Device::Net(net) => running.has.nets.retain(|held| held.name != net.name),
+                    Device::Served(served) => running
+                        .has
+                        .served
+                        .retain(|held| held.name != served.name),
                 }
                 return Ok(());
             }
@@ -717,6 +773,7 @@ impl<C: Cluster, P: Processes> Hand<C, P> {
 }
 
 enum Plug<'a> {
+    Served(&'a Served),
     Block(&'a Disk),
     Net { net: &'a Net, tap: String },
 }

@@ -1282,6 +1282,9 @@ impl vmm_server::Vmm for Orders {
                         &virtax_machine::proto::WrongFittings {},
                     ));
                 }
+                Err(missing @ Mismatch::NoServer { .. }) => {
+                    return Err(Status::invalid_argument(missing.to_string()));
+                }
             }
             let held = Held {
                 machine,
@@ -1977,6 +1980,33 @@ impl vmm_server::Vmm for Orders {
                     held.fittings.taps.insert(net.name.clone(), tap);
                     held.machine.nets.push(net);
                 }
+                proto::plug_request::Plug::Served(proto::PlugServed { served, server }) => {
+                    let (Some(served), Some(server)) = (served, server) else {
+                        return Err(Status::invalid_argument(
+                            "the plug's served device or what serves it is missing",
+                        ));
+                    };
+                    let served = virtax_machine::Served {
+                        name: served.name.into(),
+                        by: served.by.into(),
+                    };
+                    let server = crate::fitting::Server::try_from(server)
+                        .map_err(|error| Status::invalid_argument(error.to_string()))?;
+                    if in_use(&held.machine, served.name.as_str()) {
+                        return Err(name_in_use(served.name.as_str()));
+                    }
+                    if let Some(vm) = running {
+                        vm.plug_served(&served, &server, held.machine.id.as_str())
+                            .map_err(|error| {
+                                Status::unavailable(format!(
+                                    "cannot plug the device {}: {error:#}",
+                                    served.name
+                                ))
+                            })?;
+                    }
+                    held.fittings.servers.insert(served.name.clone(), server);
+                    held.machine.served.push(served);
+                }
             }
             let reply = busy(held);
             shared.publish(&holding);
@@ -2043,6 +2073,17 @@ impl vmm_server::Vmm for Orders {
                     }
                     (crate::proto::saved::Kind::Net, name)
                 }
+                proto::unplug_request::Unplug::Served(name) => {
+                    if !held
+                        .machine
+                        .served
+                        .iter()
+                        .any(|served| served.name.as_str() == name)
+                    {
+                        return Err(no_such_device(name));
+                    }
+                    (crate::proto::saved::Kind::Served, name)
+                }
             };
             if let Some(vm) = running {
                 match vm.unplug(kind, name) {
@@ -2079,6 +2120,14 @@ fn forget_device(held: &mut Held, kind: crate::proto::saved::Kind, name: &str) {
                 .files
                 .retain(|block, _| block.as_str() != name);
         }
+        crate::proto::saved::Kind::Served => {
+            held.machine
+                .served
+                .retain(|served| served.name.as_str() != name);
+            held.fittings
+                .servers
+                .retain(|served, _| served.as_str() != name);
+        }
         _ => {
             held.machine.nets.retain(|net| net.name.as_str() != name);
             held.fittings.taps.retain(|net, _| net.as_str() != name);
@@ -2092,6 +2141,10 @@ fn in_use(machine: &Machine, name: &str) -> bool {
         .iter()
         .any(|block| block.name.as_str() == name)
         || machine.nets.iter().any(|net| net.name.as_str() == name)
+        || machine
+            .served
+            .iter()
+            .any(|served| served.name.as_str() == name)
 }
 
 fn name_in_use(name: &str) -> Status {

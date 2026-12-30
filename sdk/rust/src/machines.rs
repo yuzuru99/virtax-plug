@@ -907,6 +907,12 @@ macro_rules! creating {
             self
         }
 
+        /// Gives it a device a program on its worker serves.
+        pub fn served(mut self, served: crate::Served) -> Self {
+            self.common.devices.push(Device::Served(served));
+            self
+        }
+
         /// Puts it on this worker rather than the one the cluster picks.
         pub fn on(mut self, worker: impl Into<NodeName>) -> Self {
             self.common.on = Some(worker.into());

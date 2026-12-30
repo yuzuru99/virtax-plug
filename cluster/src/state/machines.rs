@@ -86,7 +86,7 @@ crate::index!(
     /// The machines by each disk they have as a block.
     pub MachineDisk on Machines: String = |machine: &proto::Placed| devices(machine).filter_map(|kind| match kind {
         device::Kind::Block(block) => Some(block.disk.clone()),
-        device::Kind::Net(_) => None,
+        device::Kind::Net(_) | device::Kind::Served(_) => None,
     })
 );
 crate::index!(
@@ -95,7 +95,7 @@ crate::index!(
     /// a connected network, none for the cluster's own addresses.
     pub MachineAddress on Machines: (Option<u32>, String) = |machine: &proto::Placed| devices(machine).filter_map(|kind| match kind {
         device::Kind::Net(net) => net.address.clone().map(|address| (net.scope, address)),
-        device::Kind::Block(_) => None,
+        device::Kind::Block(_) | device::Kind::Served(_) => None,
     })
 );
 /// Whether a machine is on no worker and wanted running or paused: it waits
@@ -145,7 +145,7 @@ crate::index!(
     /// The machines by each network their nets are on.
     pub MachineNetwork on Machines: String = |machine: &proto::Placed| devices(machine).filter_map(|kind| match kind {
         device::Kind::Net(net) => Some(net.network.clone()),
-        device::Kind::Block(_) => None,
+        device::Kind::Block(_) | device::Kind::Served(_) => None,
     })
 );
 crate::index!(

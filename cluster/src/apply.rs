@@ -1621,14 +1621,14 @@ fn devices(shape: Option<&model::Shape>) -> impl Iterator<Item = &model::device:
 fn blocks(shape: Option<&model::Shape>) -> impl Iterator<Item = &model::BlockDevice> {
     devices(shape).filter_map(|kind| match kind {
         model::device::Kind::Block(block) => Some(block),
-        model::device::Kind::Net(_) => None,
+        model::device::Kind::Net(_) | model::device::Kind::Served(_) => None,
     })
 }
 
 fn nets(shape: Option<&model::Shape>) -> impl Iterator<Item = &model::NetDevice> {
     devices(shape).filter_map(|kind| match kind {
         model::device::Kind::Net(net) => Some(net),
-        model::device::Kind::Block(_) => None,
+        model::device::Kind::Block(_) | model::device::Kind::Served(_) => None,
     })
 }
 
@@ -1636,6 +1636,7 @@ fn device_name(kind: &model::device::Kind) -> &str {
     match kind {
         model::device::Kind::Block(block) => &block.name,
         model::device::Kind::Net(net) => &net.name,
+        model::device::Kind::Served(served) => &served.name,
     }
 }
 
@@ -3279,7 +3280,11 @@ fn placed_device(
                 scope: scope.carried(),
             }))
         }
-        None => Err(malformed("the device's kind")),
+        Some(proto::new_device::Kind::Served(served)) if crate::rules::fifteenth(state) => {
+            given(&served.by, "the device's program")?;
+            Ok(model::device::Kind::Served(served))
+        }
+        Some(proto::new_device::Kind::Served(_)) | None => Err(malformed("the device's kind")),
     }
 }
 
@@ -3611,6 +3616,9 @@ fn lines_up(point: &model::Point, ours: &[model::device::Kind]) -> Result<(), Re
             (a, b),
             (model::device::Kind::Block(_), model::device::Kind::Block(_))
                 | (model::device::Kind::Net(_), model::device::Kind::Net(_))
+        ) || matches!(
+            (a, b),
+            (model::device::Kind::Served(a), model::device::Kind::Served(b)) if a.by == b.by
         )
     };
     let mismatch = |name: &str| -> Refusal {
@@ -3676,6 +3684,7 @@ fn create_machine(state: &mut State, change: proto::CreateMachine) -> Applied {
         let name = match &device.kind {
             Some(proto::new_device::Kind::Block(block)) => &block.name,
             Some(proto::new_device::Kind::Net(net)) => &net.name,
+            Some(proto::new_device::Kind::Served(served)) => &served.name,
             None => return Err(malformed("the device's kind")),
         };
         if !names.insert(name.clone()) {
@@ -3771,6 +3780,7 @@ fn create_machine(state: &mut State, change: proto::CreateMachine) -> Applied {
         cpus: start.cpus,
         memory: start.memory,
         reach: place::Reach::of(&devices),
+        programs: place::programs_of(&devices),
         needs,
         under: match &start.from {
             Some(point) => place::Under::Point(point.id.clone()),
@@ -4619,6 +4629,7 @@ fn plug(state: &mut State, change: proto::PlugDevice) -> Applied {
     let name = match &device.kind {
         Some(proto::new_device::Kind::Block(block)) => block.name.clone(),
         Some(proto::new_device::Kind::Net(net)) => net.name.clone(),
+        Some(proto::new_device::Kind::Served(served)) => served.name.clone(),
         None => return Err(malformed("the device's kind")),
     };
     if devices(machine.shape.as_ref()).any(|kind| device_name(kind) == name) {

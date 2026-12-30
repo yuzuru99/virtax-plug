@@ -170,7 +170,18 @@ impl Serialize for Device {
         match self {
             Self::Block(block) => block.serialize(serializer),
             Self::Net(net) => net.serialize(serializer),
+            Self::Served(served) => served.serialize(serializer),
         }
+    }
+}
+
+impl Serialize for crate::Served {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        let mut out = object(serializer)?;
+        out.field("kind", "served")?;
+        out.field("name", &self.name)?;
+        out.field("by", &self.by)?;
+        out.end()
     }
 }
 
@@ -307,6 +318,9 @@ impl Serialize for crate::Has {
         if !self.interrupt_controllers.is_empty() {
             out.field("interruptControllers", &self.interrupt_controllers)?;
         }
+        if !self.device_programs.is_empty() {
+            out.field("devicePrograms", &self.device_programs)?;
+        }
         out.end()
     }
 }
@@ -322,6 +336,11 @@ impl Serialize for crate::Lacking {
             }
             Self::InterruptController { has, needs } => {
                 out.field("key", "interruptController")?;
+                out.field("has", has)?;
+                out.field("needs", needs)?;
+            }
+            Self::DeviceProgram { has, needs } => {
+                out.field("key", "deviceProgram")?;
                 out.field("has", has)?;
                 out.field("needs", needs)?;
             }

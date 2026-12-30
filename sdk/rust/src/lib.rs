@@ -71,9 +71,7 @@ pub use ids::{
 pub use inside::{Exec, KeptInput, Line, LineStream, Signal, Terminal, TunnelTo, Typed, Written};
 pub use license::{Feature, License, LicenseSeen, Licensed, Licenses, Rejection, Standing, Terms};
 pub use machine::{
-    Action, Architecture, Block, CalledOff, Device, Doing, Egress, Ended, EnvValue, Environment,
-    Has, Inside, InterruptController, Kind, Lacking, Machine, Most, Needs, Net, Phase, Ports,
-    Protocol, Rule, Run, SecretFile, SecretRef, Shape, Size, UsesService, Wanted, WhenItEnds,
+    Action, Architecture, Block, CalledOff, Device, Doing, Egress, Ended, Environment, EnvValue, Has, Inside, InterruptController, Kind, Lacking, Machine, Most, Needs, Net, Phase, Ports, Protocol, Rule, Run, SecretFile, SecretRef, Served, Shape, Size, UsesService, Wanted, WhenItEnds,
 };
 pub use machines::{
     AddBlock, AddNet, Back, Capture, CreateEfi, CreateFromPoint, CreateOci, Lifecycle,

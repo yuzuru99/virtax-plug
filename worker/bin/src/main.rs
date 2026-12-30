@@ -3,6 +3,7 @@ mod cluster;
 mod config;
 mod console;
 mod control;
+mod devices;
 mod dns;
 mod ending;
 mod fits;
@@ -185,6 +186,9 @@ struct NodeFlags {
     held: PathBuf,
     #[arg(long, default_value = TAPS)]
     taps: String,
+    /// The directory that lists the programs of this host that serve a device of a machine, /etc/virtax/devices unless given
+    #[arg(long, value_name = "DIRECTORY")]
+    devices: Option<PathBuf>,
 }
 
 #[derive(Args)]
@@ -471,6 +475,7 @@ impl From<Want> for Request {
                         memory: memory_mib * MIB,
                         boot,
                         nets: net,
+                        served: Vec::new(),
                     },
                     boot: Boot::Kernel {
                         kernel,
@@ -986,6 +991,7 @@ async fn run_loaded(
             )
             .await?;
             real.overcommits(own.overcommit());
+            real.has_programs(flags.devices.clone().map(Into::into).unwrap_or_default());
             if let Some(put_away) = own.put_away.as_ref() {
                 real.keeps(away::keep(put_away, measure::host_memory()));
             }
@@ -1184,6 +1190,7 @@ async fn serve<C: cluster::Cluster>(
         blocks: flags.blocks,
         held: flags.held,
         taps: flags.taps.into(),
+        devices: flags.devices.clone().map(Into::into).unwrap_or_default(),
     };
     let (seen_cache, seen_guest) = (
         flags

@@ -218,6 +218,7 @@ fn devices(machine: &Placed) -> Vec<String> {
                     .collect::<Vec<_>>()
                     .join("  ")
             }
+            Device::Served(served) => format!("{}  served  by {}", served.name, served.by),
         })
         .collect()
 }
@@ -478,6 +479,7 @@ macro_rules! with_devices {
             builder = match device {
                 Device::Block(block) => builder.block(block),
                 Device::Net(net) => builder.net(net),
+                Device::Served(served) => builder.served(served),
             };
         }
         if let Some(on) = $on {
@@ -1004,17 +1006,19 @@ pub enum DeviceKind {
     Block,
     #[value(help = "a net")]
     Net,
+    #[value(help = "a device a program on the machine's worker serves")]
+    Served,
 }
 
 #[derive(Args)]
 pub struct Plug {
     #[arg(help = "the machine", add = completion::thing(Thing::Machine))]
     pub machine: String,
-    #[arg(value_enum, help = "block, for a disk, or net")]
+    #[arg(value_enum, help = "block, for a disk; net; or served, for a device a program on the worker serves")]
     pub kind: DeviceKind,
     #[arg(help = "the name the machine knows the device by, such as data or eth1")]
     pub name: String,
-    #[arg(help = "the disk, for a block, or the network, for a net")]
+    #[arg(help = "the disk, for a block; the network, for a net; or the program, for a served device")]
     pub thing: String,
     #[arg(
         long,
@@ -1062,6 +1066,15 @@ impl Plug {
             .into_iter()
             .find_map(|(given, refused)| given.then_some(refused)),
             DeviceKind::Net => self.mount.is_some().then_some("--mount is for a block"),
+            DeviceKind::Served => [
+                (self.mount.is_some(), "--mount is for a block"),
+                (self.address.is_some(), "--address is for a net"),
+                (!self.known_as.is_empty(), "--known-as is for a net"),
+                (self.none, "--none is for a net"),
+                (!self.rule.is_empty(), "--rule is for a net"),
+            ]
+            .into_iter()
+            .find_map(|(given, refused)| given.then_some(refused)),
         }
     }
 
@@ -1101,6 +1114,7 @@ impl Plug {
                 }
                 Device::Net(net)
             }
+            DeviceKind::Served => Device::Served(virtax::Served::new(self.name, self.thing)),
         };
         let machine = cx
             .client()

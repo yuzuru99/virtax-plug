@@ -12,6 +12,13 @@ message Net {
   string address = 2;
 }
 
+// A device of the machine that a program on its worker is: `by` names the
+// program, as the worker's own list of them has it.
+message Served {
+  string name = 1;
+  string by = 2;
+}
+
 message Boot {
   enum By {
     BY_KERNEL = 0;
@@ -34,6 +41,7 @@ message Machine {
   repeated Block blocks = 2;
   Boot boot = 3;
   repeated Net nets = 4;
+  repeated Served served = 8;
 }
 
 enum Architecture {

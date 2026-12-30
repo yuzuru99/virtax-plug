@@ -161,8 +161,9 @@ impl Backend for Vsock {
         Ok(positions)
     }
 
-    fn save_more(&self, device: &mut crate::proto::saved::Device) {
+    fn save_more(&self, device: &mut crate::proto::saved::Device) -> anyhow::Result<()> {
         device.next_port = lock(&self.shared.connections).next_port();
+        Ok(())
     }
 
     fn restore_more(&mut self, device: &crate::proto::saved::Device) -> anyhow::Result<()> {

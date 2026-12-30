@@ -17,12 +17,12 @@ use std::sync::{Arc, Mutex};
 use anyhow::Context;
 use kvm_ioctls::{Kvm, VmFd};
 use tokio::sync::mpsc::UnboundedSender;
-use virtax_machine::{Block, HostFile, Machine, Net};
+use virtax_machine::{Block, HostFile, Machine, Net, Served};
 use vm_memory::GuestMemoryBackend;
 use vmm_sys_util::eventfd::{EFD_NONBLOCK, EventFd};
 
 use crate::assets::Mapping;
-use crate::fitting::{Fittings, Tap};
+use crate::fitting::{Fittings, Server, Tap};
 use crate::proto::saved;
 use crate::storage::Storage;
 use bus::{Bus, lock};
@@ -582,6 +582,27 @@ impl Maker {
     }
 }
 
+/// The device `server`'s program is in the machine `machine`.
+fn served(
+    served: &Served,
+    server: &Server,
+    machine: &str,
+) -> anyhow::Result<(Label, Box<dyn Backend>)> {
+    let device = virtio::served::Served::new(server.clone(), machine).with_context(|| {
+        format!(
+            "cannot have the device {} from the program {}",
+            served.name, served.by
+        )
+    })?;
+    Ok((
+        Label {
+            kind: saved::Kind::Served,
+            name: served.name.to_string(),
+        },
+        Box::new(device),
+    ))
+}
+
 /// How long a machine whose guest kept its old net is left before it is
 /// asked again to let it go.
 const ASK_AGAIN: std::time::Duration = std::time::Duration::from_secs(60);
@@ -855,6 +876,12 @@ impl Differing {
                     .iter()
                     .map(|net| (saved::Kind::Net, net.name.as_str())),
             )
+            .chain(
+                machine
+                    .served
+                    .iter()
+                    .map(|served| (saved::Kind::Served, served.name.as_str())),
+            )
             .collect();
         // A state of a build that kept no slots is restored in order: it is
         // taken as it is, as before.
@@ -871,8 +898,10 @@ impl Differing {
                 .devices
                 .iter()
                 .filter(|device| {
-                    matches!(device.kind(), saved::Kind::Block | saved::Kind::Net)
-                        && device.name != machine.blocks.first.name.as_str()
+                    matches!(
+                        device.kind(),
+                        saved::Kind::Block | saved::Kind::Net | saved::Kind::Served
+                    ) && device.name != machine.blocks.first.name.as_str()
                         && !named
                             .iter()
                             .any(|(kind, name)| *kind == device.kind() && *name == device.name)
@@ -895,6 +924,8 @@ impl Differing {
             .retain(|block| !lacks(saved::Kind::Block, block.name.as_str()));
         kept.nets
             .retain(|net| !lacks(saved::Kind::Net, net.name.as_str()));
+        kept.served
+            .retain(|served| !lacks(saved::Kind::Served, served.name.as_str()));
         kept
     }
 
@@ -907,6 +938,10 @@ impl Differing {
                 saved::Kind::Block => carried.blocks.rest.push(Block {
                     name: device.name.as_str().into(),
                     volume: "".into(),
+                }),
+                saved::Kind::Served => carried.served.push(Served {
+                    name: device.name.as_str().into(),
+                    by: "".into(),
                 }),
                 _ => carried.nets.push(Net {
                     name: device.name.as_str().into(),
@@ -1332,6 +1367,17 @@ impl Built {
                 Box::new(virtio::balloon::Balloon::new(given.clone(), giver.clone())),
             )?;
         }
+
+        // Last, so that the machine's own devices are in the slots they always
+        // were.
+        for device in &machine.served {
+            let server = fittings.servers.get(&device.name).with_context(|| {
+                format!("nothing is said to serve the device {}", device.name)
+            })?;
+            let (label, device) = served(device, server, machine.id.as_str())?;
+            maker.add(label, device)?;
+        }
+        steps.mark("served");
 
         let hotplug = Arc::new(
             Hotplug::new(root.clone(), vm.clone(), arch::EVENT_INTERRUPT)
@@ -1949,6 +1995,18 @@ impl Vm {
 
     pub fn plug_net(&self, net: &Net, tap: &Tap) -> anyhow::Result<()> {
         let (label, device) = self.maker.net(net, tap)?;
+        let slot = self.maker.add(label, device)?;
+        self.hotplug.plugged(slot)?;
+        Ok(())
+    }
+
+    pub fn plug_served(
+        &self,
+        device: &Served,
+        server: &Server,
+        machine: &str,
+    ) -> anyhow::Result<()> {
+        let (label, device) = served(device, server, machine)?;
         let slot = self.maker.add(label, device)?;
         self.hotplug.plugged(slot)?;
         Ok(())

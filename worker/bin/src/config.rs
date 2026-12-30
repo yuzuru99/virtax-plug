@@ -7,4 +7,5 @@ pub struct Paths {
     pub blocks: PathBuf,
     pub held: PathBuf,
     pub taps: crate::taps::Taps,
+    pub devices: crate::devices::Programs,
 }

@@ -8065,8 +8065,34 @@ impl<C: Cluster, P: Processes> Shared<C, P> {
                         address: net.address.clone(),
                     })
                     .collect(),
+                served: wanted
+                    .shape
+                    .served
+                    .iter()
+                    .map(|served| machine::Served {
+                        name: served.name.0.clone(),
+                        by: served.by.clone(),
+                    })
+                    .collect(),
             }),
             fittings: Some(vmm::Fittings {
+                // A program this worker has not is left out, and said: the
+                // vmm then refuses the machine, naming the device.
+                servers: wanted
+                    .shape
+                    .served
+                    .iter()
+                    .filter_map(|served| {
+                        self.parts
+                            .paths
+                            .devices
+                            .server(&served.name.0, &served.by)
+                            .inspect_err(|error| {
+                                tracing::error!(%id, device = %served.name, "{error:#}");
+                            })
+                            .ok()
+                    })
+                    .collect(),
                 interrupt_controller: match wanted.interrupt_controller {
                     InterruptController::GicV3 => {
                         virtax_vmm::proto::saved::InterruptController::GicV3

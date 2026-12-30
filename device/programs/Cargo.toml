@@ -1,0 +1,16 @@
+[package]
+name = "virtax-devices"
+description = "Device programs for Virtax machines: a disk that fails when it is told to, and a screen with a keyboard"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+license = "Apache-2.0"
+
+[dependencies]
+anyhow.workspace = true
+libc.workspace = true
+virtax-device.workspace = true
+
+[lints]
+workspace = true

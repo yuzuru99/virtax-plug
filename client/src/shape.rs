@@ -380,6 +380,7 @@ fn said_when_any(field: &FieldDescriptor) -> bool {
         (field.parent_message().full_name(), field.name()),
         ("virtax.control.cluster.Totals", "by_architecture")
             | ("virtax.machine.Has", "interrupt_controllers")
+            | ("virtax.machine.Has", "device_programs")
             | ("virtax.machine.Pinned", "to")
     )
 }

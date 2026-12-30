@@ -1920,6 +1920,10 @@ fn lacking_of(lacking: model::Lacking) -> Option<Lacking> {
                 .collect(),
             needs: InterruptController::of_wire(it.needs)?,
         }),
+        model::lacking::Key::DeviceProgram(it) => Some(Lacking::DeviceProgram {
+            has: it.has,
+            needs: it.needs,
+        }),
     }
 }
 
@@ -1934,6 +1938,10 @@ fn lacking(lacking: &Lacking) -> String {
                 .collect::<Vec<_>>()
                 .join(" and ")
         ),
+        Lacking::DeviceProgram { has, needs } => match has.is_empty() {
+            true => format!("no device program, needs {needs}"),
+            false => format!("device program {}, needs {needs}", has.join(" and ")),
+        },
     }
 }
 

@@ -163,6 +163,13 @@ pub enum Lacking {
         /// The machine's.
         needs: InterruptController,
     },
+    /// The worker does not have a program that serves a device of the machine.
+    DeviceProgram {
+        /// Every device program the worker has.
+        has: Vec<String>,
+        /// The one the machine needs.
+        needs: String,
+    },
 }
 
 /// What a worker has of what a machine can need, key by key, in the shape of [`Needs`].
@@ -173,6 +180,8 @@ pub struct Has {
     pub architecture: Architecture,
     /// For an arm64 worker, every interrupt controller its host's KVM gives a machine; empty for an x86-64 worker.
     pub interrupt_controllers: Vec<InterruptController>,
+    /// The programs it has that serve a device of a machine.
+    pub device_programs: Vec<String>,
 }
 
 impl Has {
@@ -185,6 +194,7 @@ impl Has {
                 .iter()
                 .filter_map(|value| InterruptController::of_wire(*value))
                 .collect(),
+            device_programs: has.device_programs.clone(),
         })
     }
 }
@@ -674,13 +684,38 @@ impl Net {
     }
 }
 
-/// A block or a net of a machine.
+/// A device of a machine that a program on its worker serves, under a name
+/// of its own: a virtio device of any kind, which is captured, forked and
+/// moved with the machine, in the middle of what it does.
+#[derive(Clone, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct Served {
+    /// Its name in the machine.
+    pub name: String,
+    /// The program, by the name the workers that have it list it under.
+    pub by: String,
+}
+
+impl Served {
+    /// The device the program `by` serves, under this name in the machine.
+    #[must_use]
+    pub fn new(name: impl Into<String>, by: impl Into<String>) -> Self {
+        Self {
+            name: name.into(),
+            by: by.into(),
+        }
+    }
+}
+
+/// A device of a machine.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Device {
     /// A disk.
     Block(Block),
     /// A way onto a network.
     Net(Net),
+    /// What a program on the machine's worker serves.
+    Served(Served),
 }
 
 impl Device {
@@ -690,6 +725,7 @@ impl Device {
         match self {
             Self::Block(block) => &block.name,
             Self::Net(net) => &net.name,
+            Self::Served(served) => &served.name,
         }
     }
 
@@ -711,6 +747,10 @@ impl Device {
                 egress_said: true,
                 names: net.names,
             }),
+            model::device::Kind::Served(served) => Self::Served(Served {
+                name: served.name,
+                by: served.by,
+            }),
         }))
     }
 
@@ -731,6 +771,10 @@ impl Device {
                     names: net.names,
                     scope: None,
                 }),
+                Self::Served(served) => model::device::Kind::Served(model::ServedDevice {
+                    name: served.name,
+                    by: served.by,
+                }),
             }),
         }
     }
@@ -745,6 +789,12 @@ impl From<Block> for Device {
 impl From<Net> for Device {
     fn from(net: Net) -> Self {
         Self::Net(net)
+    }
+}
+
+impl From<Served> for Device {
+    fn from(served: Served) -> Self {
+        Self::Served(served)
     }
 }
 
@@ -769,7 +819,15 @@ impl Shape {
     pub fn blocks(&self) -> impl Iterator<Item = &Block> {
         self.devices.iter().filter_map(|device| match device {
             Device::Block(block) => Some(block),
-            Device::Net(_) => None,
+            Device::Net(_) | Device::Served(_) => None,
+        })
+    }
+
+    /// Its devices that programs on its worker serve.
+    pub fn served(&self) -> impl Iterator<Item = &Served> {
+        self.devices.iter().filter_map(|device| match device {
+            Device::Served(served) => Some(served),
+            Device::Block(_) | Device::Net(_) => None,
         })
     }
 
@@ -777,7 +835,7 @@ impl Shape {
     pub fn nets(&self) -> impl Iterator<Item = &Net> {
         self.devices.iter().filter_map(|device| match device {
             Device::Net(net) => Some(net),
-            Device::Block(_) => None,
+            Device::Block(_) | Device::Served(_) => None,
         })
     }
 

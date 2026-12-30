@@ -16,6 +16,9 @@ pub struct Need {
     pub cpus: u32,
     pub memory: u64,
     pub reach: Reach,
+    /// From the fifteenth rules: the programs that serve the machine's
+    /// devices, each of which its worker must have.
+    pub programs: Vec<String>,
     /// From the eighth rules: what the machine needs of its worker. None
     /// below them, where no worker is told apart by it.
     pub needs: Option<model::Needs>,
@@ -111,7 +114,7 @@ impl Reach {
     pub fn of<'a>(devices: impl IntoIterator<Item = &'a model::device::Kind>) -> Self {
         let connected = devices.into_iter().any(|kind| match kind {
             model::device::Kind::Net(net) => net.scope.is_some(),
-            model::device::Kind::Block(_) => false,
+            model::device::Kind::Block(_) | model::device::Kind::Served(_) => false,
         });
         match connected {
             true => Self::Fabric,
@@ -120,12 +123,32 @@ impl Reach {
     }
 }
 
+/// The programs that serve one of `devices`, each once, in order.
+pub fn programs_of<'a>(
+    devices: impl IntoIterator<Item = &'a model::device::Kind>,
+) -> Vec<String> {
+    let programs: BTreeSet<&String> = devices
+        .into_iter()
+        .filter_map(|kind| match kind {
+            model::device::Kind::Served(served) => Some(&served.by),
+            _ => None,
+        })
+        .collect();
+    programs.into_iter().cloned().collect()
+}
+
 impl Need {
     pub fn of(shape: Option<&model::Shape>) -> Self {
         shape.map_or_else(Self::default, |shape| Self {
             cpus: shape.cpus,
             memory: shape.memory,
             reach: Reach::of(
+                shape
+                    .devices
+                    .iter()
+                    .filter_map(|device| device.kind.as_ref()),
+            ),
+            programs: programs_of(
                 shape
                     .devices
                     .iter()
@@ -891,6 +914,15 @@ fn room(state: &State, member: &proto::Member, need: &Need) -> Option<Room> {
     {
         return None;
     }
+    if !need.programs.is_empty()
+        && !super::architecture::lacks_programs(
+            &super::architecture::has_of(member),
+            &need.programs,
+        )
+        .is_empty()
+    {
+        return None;
+    }
     Some(match member.memory_total {
         Some(total) => Room::Given {
             given: given_to(state, name),
@@ -1076,6 +1108,9 @@ pub fn pick(
         if let Some(needs) = by_architecture(state, need) {
             return no_worker_of(state, needs, need, not);
         }
+        if let Some(refusal) = no_programs(&candidates, need) {
+            return refusal;
+        }
         let only_the_fabric = need.reach == Reach::Fabric
             && candidates
                 .iter()
@@ -1093,6 +1128,49 @@ pub fn pick(
             .into(),
         }
     })
+}
+
+/// The device programs `lacks` names, as words.
+fn lacking_programs(lacks: &[model::Lacking]) -> String {
+    lacks
+        .iter()
+        .filter_map(|lacking| match &lacking.key {
+            Some(model::lacking::Key::DeviceProgram(program)) => {
+                Some(format!("the program {}", program.needs))
+            }
+            _ => None,
+        })
+        .collect::<Vec<_>>()
+        .join(" and ")
+}
+
+/// The answer when no worker that takes machines has every program that
+/// serves a device of a machine of `need`, naming what the one that lacks
+/// the fewest lacks; none when some worker has them all.
+fn no_programs(candidates: &[(usize, &proto::Member)], need: &Need) -> Option<Refusal> {
+    if need.programs.is_empty() {
+        return None;
+    }
+    let lacks = candidates
+        .iter()
+        .map(|(_, member)| {
+            super::architecture::lacks_programs(
+                &super::architecture::has_of(member),
+                &need.programs,
+            )
+        })
+        .min_by_key(Vec::len)
+        .filter(|lacks| !lacks.is_empty())?;
+    Some(
+        model::NoRoom {
+            why: Some(format!(
+                "no worker that takes machines has what serves the machine's devices: {}",
+                lacking_programs(&lacks)
+            )),
+            lacks: Vec::new(),
+        }
+        .into(),
+    )
 }
 
 /// Whether only its endpoint keeps `worker` from taking a machine of
@@ -1117,6 +1195,8 @@ pub fn check(state: &State, worker: &str, need: &Need) -> Result<(), Refusal> {
                 word(of(has.architecture)),
                 word(of(needs.architecture))
             )),
+            // Weighed on its own below: no machine's needs name a program.
+            Some(model::lacking::Key::DeviceProgram(_)) => None,
             Some(model::lacking::Key::InterruptController(lacking)) => Some(format!(
                 "{worker} gives {} and the machine needs {}",
                 gives(&has)
@@ -1130,6 +1210,17 @@ pub fn check(state: &State, worker: &str, need: &Need) -> Result<(), Refusal> {
         if let Some(why) = why {
             return Err(model::NoRoom {
                 why: Some(why),
+                lacks,
+            }
+            .into());
+        }
+        let lacks = super::architecture::lacks_programs(&has, &need.programs);
+        if !lacks.is_empty() {
+            return Err(model::NoRoom {
+                why: Some(format!(
+                    "{worker} does not have what serves the machine's devices: {}",
+                    lacking_programs(&lacks)
+                )),
                 lacks,
             }
             .into());

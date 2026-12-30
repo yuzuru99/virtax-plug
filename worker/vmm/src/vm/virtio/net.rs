@@ -396,8 +396,9 @@ impl Backend for Net {
         Ok(())
     }
 
-    fn save_more(&self, device: &mut saved::Device) {
+    fn save_more(&self, device: &mut saved::Device) -> anyhow::Result<()> {
         device.pairs_used = u32::try_from(lock(&self.used).pairs()).unwrap_or(0);
+        Ok(())
     }
 
     fn restore_more(&mut self, device: &saved::Device) -> anyhow::Result<()> {
@@ -1091,7 +1092,7 @@ mod tests {
                 .expect("activated");
             assert_eq!(send(&memory, &kick, 0, &[4, 0, 3, 0]), OK);
             net.quiesce().expect("quiet");
-            net.save_more(&mut state);
+            net.save_more(&mut state).unwrap();
         }
         assert_eq!(
             state.pairs_used, 3,

@@ -129,6 +129,15 @@ impl Api {
                             kept: kept.clone(),
                         })
                     }
+                    device::Kind::Served(served) => {
+                        if !virtax_cluster::rules::fifteenth(state) {
+                            return Err(self.rules_not_agreed(
+                                state,
+                                virtax_cluster::rules::FIFTEENTH,
+                            ));
+                        }
+                        new_device::Kind::Served(served)
+                    }
                 };
                 Ok(NewDevice { kind: Some(kind) })
             })
@@ -1056,7 +1065,7 @@ fn disks_given<'a>(
     from.into_iter()
         .chain(kinds.iter().filter_map(|kind| match kind {
             device::Kind::Block(block) => Some(block.disk.as_str()),
-            device::Kind::Net(_) => None,
+            device::Kind::Net(_) | device::Kind::Served(_) => None,
         }))
 }
 
@@ -1111,7 +1120,7 @@ fn own_disks(
     };
     let blocks = kinds.iter().filter_map(|kind| match kind {
         device::Kind::Block(block) => Some((block.name.as_str(), block.disk.as_str())),
-        device::Kind::Net(_) => None,
+        device::Kind::Net(_) | device::Kind::Served(_) => None,
     });
     match virtax_cluster::apply::point_disks_refused(state, &from.point, &from.disk, blocks) {
         Some(refusal) => Err(crate::failure::of_refusal(refusal)),

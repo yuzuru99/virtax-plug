@@ -73,7 +73,7 @@ fn host_address(memory: &GuestMemoryMmap, address: u64) -> anyhow::Result<u64> {
     Ok(pointer.addr() as u64)
 }
 
-fn ring(memory: &GuestMemoryMmap, queue: &Queue) -> anyhow::Result<VringConfigData> {
+pub(super) fn ring(memory: &GuestMemoryMmap, queue: &Queue) -> anyhow::Result<VringConfigData> {
     anyhow::ensure!(
         super::parts_each_in_one_region(queue, memory),
         "a queue's ring runs from one region of the machine's memory into the next"

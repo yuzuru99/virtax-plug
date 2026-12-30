@@ -99,14 +99,16 @@ fn architecture(has: Option<&virtax_machine::proto::Has>) -> Option<&'static str
 }
 
 /// What a worker gives that not every worker of its architecture does, joined
-/// with a comma and a space: today the interrupt controllers its host gives,
-/// such as gic-v3, gic-v2. Nothing for any other node, and nothing for a worker
-/// that says none, as every worker of x86-64.
+/// with a comma and a space: the interrupt controllers its host gives, such as
+/// gic-v3, gic-v2, and the device programs it has, such as screen. Nothing for
+/// any other node, and nothing for a worker that says none.
 fn features(has: Option<&virtax_machine::proto::Has>) -> Option<String> {
-    let said: Vec<&str> = has?
+    let has = has?;
+    let said: Vec<&str> = has
         .interrupt_controllers
         .iter()
         .filter_map(|value| words::interrupt_controller(*value))
+        .chain(has.device_programs.iter().map(String::as_str))
         .collect();
     (!said.is_empty()).then(|| said.join(", "))
 }

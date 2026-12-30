@@ -516,6 +516,7 @@ impl Known {
 enum DeviceKind {
     Block,
     Net,
+    Served,
 }
 
 struct Device {
@@ -880,6 +881,10 @@ async fn devices_of(machine: &str, client: &virtax::Client) -> Result<Vec<Device
             virtax::Device::Net(net) => Device {
                 name: net.name,
                 kind: DeviceKind::Net,
+            },
+            virtax::Device::Served(served) => Device {
+                name: served.name,
+                kind: DeviceKind::Served,
             },
         })
         .collect())

@@ -242,6 +242,21 @@ pub fn fourteenth_number(rules: u32) -> bool {
     rules >= FOURTEENTH
 }
 
+/// The number of the fifteenth rules: a machine may have a device that a
+/// program on its worker serves, and is placed and moved only where its
+/// worker has the program. The raise to them repairs nothing.
+pub const FIFTEENTH: u32 = 15;
+
+/// Whether `state` applies changes by the fifteenth rules or newer.
+pub fn fifteenth(state: &crate::state::State) -> bool {
+    fifteenth_number(crate::rules_of(state))
+}
+
+/// [`fifteenth`] for a number of rules that no state holds yet.
+pub fn fifteenth_number(rules: u32) -> bool {
+    rules >= FIFTEENTH
+}
+
 /// Whether a node whose build said `applies` can apply `rules`: one that
 /// said nothing cannot.
 pub fn can(applies: Option<Applies>, rules: u32) -> bool {

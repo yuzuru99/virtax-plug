@@ -158,6 +158,27 @@ message Assets {
   repeated string from = 1;
 }
 
+// What the vmm runs for a device a program of the worker's serves.
+message Server {
+  // The machine's device it is for, by its name.
+  string served = 1;
+  // The program's name, as the worker's list of them has it.
+  string by = 2;
+  // The virtio device it is, by its number in the virtio specification.
+  uint32 device = 3;
+  // The program and its arguments. {fd} is the number of the descriptor its
+  // vhost-user session is on, {socket} a path it listens at instead, {machine}
+  // the machine's id and {device} the device's name in it.
+  repeated string command = 4;
+  // How many queues the device has, when the program does not say.
+  optional uint32 queues = 5;
+  // The most descriptors a queue of it has: 256 unless said.
+  optional uint32 queue_size = 6;
+  // The program keeps nothing between two requests, so that its machine's
+  // state is whole without a word from it.
+  bool stateless = 7;
+}
+
 message File {
   string block = 1;
   string file = 2;
@@ -177,6 +198,7 @@ message Fittings {
   // arm64: the machine's interrupt controller; unset is gic-v3, as every
   // arm64 machine had before. A vmm refuses one its host's KVM does not give.
   virtax.vmm.saved.InterruptController interrupt_controller = 9;
+  repeated Server servers = 10;
 }
 
 message TakeRequest {
@@ -221,10 +243,16 @@ message PlugNet {
   string tap = 2;
 }
 
+message PlugServed {
+  virtax.machine.Served served = 1;
+  Server server = 2;
+}
+
 message PlugRequest {
   oneof plug {
     PlugBlock block = 1;
     PlugNet net = 2;
+    PlugServed served = 3;
   }
 }
 
@@ -232,6 +260,7 @@ message UnplugRequest {
   oneof unplug {
     string block = 1;
     string net = 2;
+    string served = 3;
   }
 }
 

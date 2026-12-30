@@ -140,6 +140,13 @@ pub struct Making {
     )]
     pub net: Vec<NetDevice>,
     #[arg(
+        long = "device",
+        value_parser = words::pair,
+        value_name = "NAME=PROGRAM",
+        help = "a device a program on its worker serves, NAME=PROGRAM, PROGRAM as the workers that have it list it, such as screen=screen; give it once for each"
+    )]
+    pub device: Vec<(String, String)>,
+    #[arg(
         long = "known-as",
         value_parser = words::pair,
         value_name = "NET=NAME",
@@ -484,6 +491,9 @@ impl Making {
             .iter()
             .map(|device| virtax::Device::Block(block(device)))
             .chain(nets)
+            .chain(self.device.iter().map(|(name, by)| {
+                virtax::Device::Served(virtax::Served::new(name.clone(), by.clone()))
+            }))
             .collect())
     }
 

@@ -45,5 +45,6 @@ names!(
     MachineId,
     BlockName,
     NetName,
+    DeviceName,
     ImageDigest
 );

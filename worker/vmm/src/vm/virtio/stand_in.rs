@@ -45,6 +45,8 @@ struct Worker {
 
 pub struct StandIn {
     kind: saved::Kind,
+    /// The virtio device it stands in for, by its number.
+    device: u16,
     features: u64,
     queues: u16,
     queue_size: u16,
@@ -58,7 +60,10 @@ impl StandIn {
     pub fn of(device: &saved::Device) -> anyhow::Result<Self> {
         let kind = device.kind();
         anyhow::ensure!(
-            matches!(kind, saved::Kind::Block | saved::Kind::Net),
+            matches!(
+                kind,
+                saved::Kind::Block | saved::Kind::Net | saved::Kind::Served
+            ),
             "nothing stands in for the {kind:?} {}",
             device.name
         );
@@ -73,8 +78,18 @@ impl StandIn {
             .max()
             .filter(|size| *size > 0)
             .unwrap_or(QUEUE_SIZE);
+        let device_number = match kind {
+            saved::Kind::Net => 1,
+            saved::Kind::Served => device
+                .served
+                .as_ref()
+                .and_then(|served| u16::try_from(served.device).ok())
+                .with_context(|| format!("the state of {} does not say what it is", device.name))?,
+            _ => 2,
+        };
         Ok(Self {
             kind,
+            device: device_number,
             features: transport.driver_features | VERSION_1,
             queues: u16::try_from(transport.queues.len())
                 .context("the state's device has too many queues")?,
@@ -92,7 +107,9 @@ impl StandIn {
                 Role::Answers
             }
             saved::Kind::Net if index % 2 == 1 => Role::Drops,
-            saved::Kind::Net => Role::Keeps,
+            // What a program of its own served: nothing is known of its
+            // requests, which wait until it is taken away.
+            saved::Kind::Net | saved::Kind::Served => Role::Keeps,
             _ => Role::Fails,
         }
     }
@@ -100,15 +117,13 @@ impl StandIn {
 
 impl Backend for StandIn {
     fn id(&self) -> u16 {
-        match self.kind {
-            saved::Kind::Net => 1,
-            _ => 2,
-        }
+        self.device
     }
 
     fn class(&self) -> u32 {
         match self.kind {
             saved::Kind::Net => 0x02_00_00,
+            saved::Kind::Served => 0xff_00_00,
             _ => 0x01_80_00,
         }
     }

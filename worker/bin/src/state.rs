@@ -122,6 +122,16 @@ pub struct Shape {
     pub memory: u64,
     pub boot: BlockName,
     pub nets: Vec<Net>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub served: Vec<Served>,
+}
+
+/// A device of the machine that a program on this worker serves, `by` naming
+/// the program ([`crate::devices`]).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Served {
+    pub name: DeviceName,
+    pub by: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

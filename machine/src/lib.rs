@@ -55,7 +55,15 @@ macro_rules! name {
     )*};
 }
 
-name!(MachineId, BlockName, NetName, MachineAddress, VolumeName);
+name!(
+    MachineId,
+    BlockName,
+    NetName,
+    MachineAddress,
+    VolumeName,
+    ServedName,
+    ServerName
+);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub struct Bytes(pub u64);
@@ -105,6 +113,14 @@ pub struct Net {
     pub address: MachineAddress,
 }
 
+/// A device of the machine that a program on its worker is, `by` naming the
+/// program.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Served {
+    pub name: ServedName,
+    pub by: ServerName,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum By {
     Kernel,
@@ -144,6 +160,7 @@ pub struct Machine {
     pub blocks: Blocks,
     pub boot: Boot,
     pub nets: Vec<Net>,
+    pub served: Vec<Served>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -281,6 +298,14 @@ impl TryFrom<proto::Machine> for Machine {
                     address: net.address.into(),
                 })
                 .collect(),
+            served: machine
+                .served
+                .into_iter()
+                .map(|served| Served {
+                    name: served.name.into(),
+                    by: served.by.into(),
+                })
+                .collect(),
         })
     }
 }
@@ -322,6 +347,14 @@ impl From<Machine> for proto::Machine {
                 .map(|net| proto::Net {
                     name: net.name.into(),
                     address: net.address.into(),
+                })
+                .collect(),
+            served: machine
+                .served
+                .into_iter()
+                .map(|served| proto::Served {
+                    name: served.name.into(),
+                    by: served.by.into(),
                 })
                 .collect(),
         }
@@ -370,6 +403,10 @@ mod tests {
             nets: vec![Net {
                 name: "eth".into(),
                 address: "10.0.0.2".into(),
+            }],
+            served: vec![Served {
+                name: "screen".into(),
+                by: "screen".into(),
             }],
         };
         assert_eq!(

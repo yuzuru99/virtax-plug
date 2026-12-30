@@ -6,6 +6,7 @@ pub mod mem;
 pub mod net;
 pub mod pmem;
 mod ring;
+pub mod served;
 pub mod stand_in;
 #[cfg(test)]
 mod waiting_tests;
@@ -168,6 +169,12 @@ pub type Rejoin = Arc<dyn Fn(&Keep<'_>) -> Result<(), Unjoined> + Send + Sync>;
 /// ran.
 pub type Keep<'a> = dyn Fn(&mut dyn FnMut()) -> bool + 'a;
 
+/// Why a device cannot go on where it was, though it can be started anew: only
+/// its driver, resetting it, can have it back.
+#[derive(Debug, thiserror::Error)]
+#[error("{0}")]
+pub struct NeedsReset(pub String);
+
 /// Why a backend whose link broke is not joined again.
 #[derive(Debug)]
 pub enum Unjoined {
@@ -187,6 +194,9 @@ pub trait Backend: Send {
     fn queues(&self) -> u16;
     fn queue_size(&self) -> u16;
     fn read_config(&self, offset: u64, data: &mut [u8]);
+    /// Takes what the driver writes into the device's configuration: most
+    /// devices have nothing of it for a driver to write.
+    fn write_config(&mut self, _offset: u64, _data: &[u8]) {}
     fn activate(&mut self, activation: Activation) -> anyhow::Result<()>;
     fn quiesce(&mut self) -> anyhow::Result<Positions>;
     /// Tells the device's threads to stop and lets go of its queues: what
@@ -215,7 +225,9 @@ pub trait Backend: Send {
     fn adopt(&mut self, _saved: &[u8]) -> bool {
         false
     }
-    fn save_more(&self, _device: &mut saved::Device) {}
+    fn save_more(&self, _device: &mut saved::Device) -> anyhow::Result<()> {
+        Ok(())
+    }
     fn restore_more(&mut self, _device: &saved::Device) -> anyhow::Result<()> {
         Ok(())
     }
@@ -238,6 +250,7 @@ impl Label {
             saved::Kind::Assets => "assets",
             saved::Kind::Memory => "memory",
             saved::Kind::Balloon => "balloon",
+            saved::Kind::Served => "served",
         };
         if self.name == kind {
             self.name.clone()
@@ -698,7 +711,10 @@ impl Transport {
                 features: self.driver_features,
                 queues,
             })
-            .map_err(Unstarted::Backend)
+            .map_err(|error| match error.is::<NeedsReset>() {
+                true => Unstarted::Queues(error),
+                false => Unstarted::Backend(error),
+            })
     }
 
     fn queues_from(
@@ -1007,8 +1023,9 @@ impl Transport {
             plugged: None,
             next_port: 0,
             pairs_used: 0,
+            served: None,
         };
-        self.backend.save_more(&mut device);
+        self.backend.save_more(&mut device)?;
         Ok(device)
     }
 
@@ -1146,6 +1163,11 @@ impl Transport {
     }
 }
 
+/// Whether the driver of a device saved so runs it.
+fn runs(transport: &saved::Transport) -> bool {
+    transport.status & u32::from(DRIVER_OK) != 0 && transport.status & u32::from(NEEDS_RESET) == 0
+}
+
 fn vector(value: u64, count: u16) -> u16 {
     match u16::try_from(value) {
         Ok(vector) if vector < count => vector,
@@ -1266,6 +1288,7 @@ impl Function for Transport {
                 }
             }
             TABLE..PENDING => self.msix.write_table(offset - TABLE, data),
+            DEVICE..NOTIFY => self.backend.write_config(offset - DEVICE, data),
             _ => {}
         }
     }

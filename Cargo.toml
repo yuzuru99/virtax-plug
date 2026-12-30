@@ -10,6 +10,8 @@ members = [
     "control/api",
     "control/bin",
     "control/license",
+    "device",
+    "device/programs",
     "fabric",
     "fabric/endpoint",
     "fabric/names",
@@ -58,6 +60,7 @@ publish = false
 [workspace.dependencies]
 virtax-client = { path = "client" }
 virtax-cluster = { path = "cluster" }
+virtax-device = { path = "device" }
 virtax-fabric-endpoint = { path = "fabric/endpoint" }
 virtax-fabric-names = { path = "fabric/names" }
 virtax-cluster-proto = { path = "cluster/protocol" }

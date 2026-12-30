@@ -398,8 +398,9 @@ impl Backend for Mem {
         ending
     }
 
-    fn save_more(&self, device: &mut saved::Device) {
+    fn save_more(&self, device: &mut saved::Device) -> anyhow::Result<()> {
         device.plugged = Some(self.plugged.save());
+        Ok(())
     }
 
     fn restore_more(&mut self, device: &saved::Device) -> anyhow::Result<()> {

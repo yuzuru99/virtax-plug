@@ -118,6 +118,7 @@ enum Kind {
   ASSETS = 3;
   MEMORY = 4;
   BALLOON = 5;
+  SERVED = 6;
 }
 
 message Device {
@@ -133,6 +134,21 @@ message Device {
   // A net's queue pairs its driver carries packets on (VIRTIO_NET_CTRL_MQ_VQ_PAIRS_SET);
   // 0 in a state of a build before, whose nets carried packets on all their pairs.
   uint32 pairs_used = 10;
+  Served served = 11;
+}
+
+// A device a program of the worker's serves, beside what the vmm keeps of
+// every device.
+message Served {
+  // The program's name, and the virtio device it was: a state goes back only
+  // to a device of the same.
+  string by = 1;
+  uint32 device = 2;
+  // What the program said of itself once its queues were stopped, the
+  // requests it had taken and not answered among it: the vmm does not read
+  // it. None of a device whose program keeps nothing, or whose driver did not
+  // run it.
+  optional bytes state = 3;
 }
 
 message Plugged {

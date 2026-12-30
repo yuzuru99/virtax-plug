@@ -176,6 +176,8 @@ pub struct Real {
     /// The interrupt controllers this worker's host gives a machine, asked
     /// of the host's KVM once, at start.
     gic: crate::gic::Given,
+    /// The programs of this host that serve a device of a machine.
+    programs: std::sync::OnceLock<crate::devices::Programs>,
     /// For tests: grants the cluster agreed wait here before they are answered.
     #[cfg(test)]
     answers_held: Mutex<Option<Arc<tokio::sync::Notify>>>,
@@ -536,6 +538,10 @@ impl Real {
         let _ = self.kept.set(kept);
     }
 
+    pub fn has_programs(&self, programs: crate::devices::Programs) {
+        let _ = self.programs.set(programs);
+    }
+
     pub fn overcommits(&self, overcommit: virtax_cluster::Overcommit) {
         let _ = self.overcommit.set(overcommit);
     }
@@ -669,6 +675,7 @@ impl Real {
             #[cfg(test)]
             grants_held: Mutex::new(None),
             gic: crate::gic::Given::asked(),
+            programs: std::sync::OnceLock::new(),
             #[cfg(test)]
             answers_held: Mutex::new(None),
             #[cfg(test)]
@@ -3188,6 +3195,11 @@ impl Cluster for Real {
             });
         if let Some(has) = request.usage.as_mut().and_then(|usage| usage.has.as_mut()) {
             has.interrupt_controllers = self.gic.said();
+            has.device_programs = self
+                .programs
+                .get()
+                .map(crate::devices::Programs::names)
+                .unwrap_or_default();
         }
         if let (Some((said, configured)), Some(usage)) = (self.speaks.get(), request.usage.as_mut())
         {
@@ -3241,7 +3253,7 @@ fn shape(agreed: &Agreed, shape: Option<&model::Shape>) -> (Shape, Vec<Disk>) {
         .iter()
         .filter_map(|device| match &device.kind {
             Some(device::Kind::Block(block)) => Some(block),
-            Some(device::Kind::Net(_)) | None => None,
+            Some(device::Kind::Net(_) | device::Kind::Served(_)) | None => None,
         })
         .enumerate()
         .map(|(index, block)| Disk {
@@ -3261,7 +3273,17 @@ fn shape(agreed: &Agreed, shape: Option<&model::Shape>) -> (Shape, Vec<Disk>) {
                 scope: net.scope,
                 routes: connected_range(agreed, &net.network),
             }),
-            Some(device::Kind::Block(_)) | None => None,
+            Some(device::Kind::Block(_) | device::Kind::Served(_)) | None => None,
+        })
+        .collect();
+    let served = devices
+        .iter()
+        .filter_map(|device| match &device.kind {
+            Some(device::Kind::Served(served)) => Some(crate::state::Served {
+                name: served.name.as_str().into(),
+                by: served.by.clone(),
+            }),
+            _ => None,
         })
         .collect();
     (
@@ -3272,6 +3294,7 @@ fn shape(agreed: &Agreed, shape: Option<&model::Shape>) -> (Shape, Vec<Disk>) {
                 .first()
                 .map_or_else(|| BlockName::from("root"), |disk| disk.name.clone()),
             nets,
+            served,
         },
         disks,
     )
@@ -3427,7 +3450,7 @@ fn begin(placed: &cluster::Placed, secrets: &Stores<'_>) -> Option<crate::inside
         .iter()
         .filter_map(|device| match &device.kind {
             Some(device::Kind::Block(block)) => Some(block),
-            Some(device::Kind::Net(_)) | None => None,
+            Some(device::Kind::Net(_) | device::Kind::Served(_)) | None => None,
         })
         .skip(1)
         .filter_map(|block| {

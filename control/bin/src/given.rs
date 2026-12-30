@@ -193,6 +193,11 @@ fn device(device: &Device, field: &Field) -> Result<(), Status> {
             }
             each_filled(&net.names, &at.then("names"))
         }
+        device::Kind::Served(served) => {
+            let at = field.then("served");
+            filled(&served.name, &at.then("name"))?;
+            filled(&served.by, &at.then("by"))
+        }
     }
 }
 

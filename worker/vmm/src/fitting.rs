@@ -2,7 +2,9 @@ use std::collections::BTreeMap;
 use std::path::PathBuf;
 
 use virtax_host_module::MemoryName;
-use virtax_machine::{BlockName, By, HostFile, Machine, NetName, NoTap, WrongFittings};
+use virtax_machine::{
+    BlockName, By, HostFile, Machine, NetName, NoTap, ServedName, ServerName, WrongFittings,
+};
 
 use crate::assets::{Assets, SeenName};
 use crate::proto;
@@ -52,6 +54,44 @@ pub struct Tap {
     pub largest: Largest,
 }
 
+/// What the vmm runs for a device a program of the worker's serves.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Server {
+    pub served: ServedName,
+    pub by: ServerName,
+    /// The virtio device it is, by its number in the specification.
+    pub device: u16,
+    pub command: Vec<String>,
+    pub queues: Option<u16>,
+    pub queue_size: Option<u16>,
+    pub stateless: bool,
+}
+
+impl TryFrom<proto::Server> for Server {
+    type Error = Unreadable;
+
+    fn try_from(server: proto::Server) -> Result<Self, Unreadable> {
+        let of = |value: u32| {
+            u16::try_from(value)
+                .ok()
+                .filter(|value| *value > 0)
+                .ok_or_else(|| Unreadable::Server {
+                    by: server.by.clone(),
+                    value,
+                })
+        };
+        Ok(Self {
+            device: of(server.device)?,
+            queues: server.queues.map(of).transpose()?,
+            queue_size: server.queue_size.map(of).transpose()?,
+            served: server.served.into(),
+            by: server.by.clone().into(),
+            command: server.command,
+            stateless: server.stateless,
+        })
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Boot {
     Kernel {
@@ -84,6 +124,7 @@ pub struct Fittings {
     pub assets: Option<Assets>,
     /// arm64: the machine's interrupt controller, gic-v3 unless said.
     pub interrupt_controller: InterruptController,
+    pub servers: BTreeMap<ServedName, Server>,
 }
 
 pub use crate::proto::saved::InterruptController;
@@ -115,6 +156,8 @@ pub enum Unreadable {
     Seen(#[from] crate::assets::seen::NotAName),
     #[error("a net carries packets of 68 to 65535 bytes, not {0}")]
     Largest(u32),
+    #[error("the device program {by} has a number out of range: {value}")]
+    Server { by: String, value: u32 },
 }
 
 impl TryFrom<proto::Fittings> for Fittings {
@@ -176,6 +219,14 @@ impl TryFrom<proto::Fittings> for Fittings {
                 })
                 .transpose()?,
             interrupt_controller,
+            servers: fittings
+                .servers
+                .into_iter()
+                .map(|server| {
+                    let server = Server::try_from(server)?;
+                    Ok((server.served.clone(), server))
+                })
+                .collect::<Result<_, Unreadable>>()?,
         })
     }
 }
@@ -186,6 +237,8 @@ pub enum Mismatch {
     NoTap(NoTap),
     #[error(transparent)]
     WrongFittings(WrongFittings),
+    #[error("the machine's device {served} is served by {by}, and the vmm is handed nothing to run for it")]
+    NoServer { served: ServedName, by: ServerName },
 }
 
 impl Fittings {
@@ -198,6 +251,16 @@ impl Fittings {
             return Err(Mismatch::NoTap(NoTap {
                 net: net.name.clone(),
             }));
+        }
+        if let Some(served) = machine.served.iter().find(|served| {
+            self.servers
+                .get(&served.name)
+                .is_none_or(|server| server.by != served.by)
+        }) {
+            return Err(Mismatch::NoServer {
+                served: served.name.clone(),
+                by: served.by.clone(),
+            });
         }
         if self.boot.by() != machine.boot.by {
             return Err(Mismatch::WrongFittings(WrongFittings));

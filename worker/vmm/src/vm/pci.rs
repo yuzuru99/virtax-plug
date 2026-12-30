@@ -294,8 +294,8 @@ impl Root {
     }
 
     /// Whether the device in `slot` is one the machine never lets go of: its
-    /// boot block, vsock, assets, memory or balloon. Only its other blocks
-    /// and its nets come and go.
+    /// boot block, vsock, assets, memory or balloon. Only its other blocks,
+    /// its nets and what programs serve it come and go.
     /// The device in `slot`, by its label, when it is one the machine never
     /// lets go of. A block met before the root was told the machine's boot
     /// block is said so, never taken silently for a block that comes and goes.
@@ -312,7 +312,7 @@ impl Root {
                     false
                 }
             },
-            saved::Kind::Net => false,
+            saved::Kind::Net | saved::Kind::Served => false,
             saved::Kind::Vsock
             | saved::Kind::Assets
             | saved::Kind::Memory

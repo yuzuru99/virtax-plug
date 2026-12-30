@@ -5718,6 +5718,28 @@ dependencies = [
 ]
 
 [[package]]
+name = "virtax-device"
+version = "0.0.0"
+dependencies = [
+ "anyhow",
+ "libc",
+ "tempfile",
+ "vhost",
+ "virtio-queue",
+ "vm-memory",
+ "vmm-sys-util",
+]
+
+[[package]]
+name = "virtax-devices"
+version = "0.0.0"
+dependencies = [
+ "anyhow",
+ "libc",
+ "virtax-device",
+]
+
+[[package]]
 name = "virtax-fabric"
 version = "0.0.0"
 dependencies = [

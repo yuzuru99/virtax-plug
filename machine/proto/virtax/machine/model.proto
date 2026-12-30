@@ -321,10 +321,18 @@ message NetDevice {
   optional uint32 scope = 6;
 }
 
+// From rules 15: a device a program on the machine's worker serves.
+message ServedDevice {
+  string name = 1;
+  // The program, by the name each worker that has it lists it under.
+  string by = 2;
+}
+
 message Device {
   oneof kind {
     BlockDevice block = 1;
     NetDevice net = 2;
+    ServedDevice served = 3;
   }
 }
 
@@ -438,6 +446,8 @@ message Has {
   // for every arm64 worker of a build before the key, and for an x86-64
   // worker.
   repeated InterruptController interrupt_controllers = 2;
+  // From rules 15: the device programs the worker has, by name.
+  repeated string device_programs = 3;
 }
 
 message FromPoint {
@@ -608,7 +618,15 @@ message Lacking {
   oneof key {
     ArchitectureLacking architecture = 1;
     InterruptControllerLacking interrupt_controller = 2;
+    DeviceProgramLacking device_program = 3;
   }
+}
+
+// From rules 15: a program that serves a device of the machine, and that the
+// worker does not have.
+message DeviceProgramLacking {
+  repeated string has = 1;
+  string needs = 2;
 }
 
 message InterruptControllerLacking {
