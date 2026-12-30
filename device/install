@@ -1,31 +1,48 @@
 #!/bin/sh
 # Puts this repository's build in place of the Virtax on this host, a cluster
 # of one, and lists the fickle disk. What was there is kept beside it, as
-# NAME.before.
+# NAME.before. A machine ends with its monitor, which is of the build too: this
+# changes nothing while a machine runs here.
 set -eu
-[ "$(id -u)" = 0 ] || { echo "device/install changes this host's Virtax: run it as root" >&2; exit 1; }
+fail() {
+    echo "device/install: $*" >&2
+    exit 1
+}
+[ "$(id -u)" = 0 ] || fail "it changes this host's Virtax: run it as root"
 here=$(cd "$(dirname "$0")/.." && pwd)
 built=${CARGO_TARGET_DIR:-$here/target}/release
+bin=/usr/local/bin
+devices=/usr/lib/virtax/devices
+ours="$bin/virtax-control $bin/virtax-worker $bin/virtax-vmm $bin/virtax-ingress $bin/vx
+    $bin/powercut $bin/ledger $devices/fickle"
 
-put() {
-    [ -x "$built/$1" ] || { echo "$built/$1 is not there: build it first" >&2; exit 1; }
-    [ ! -e "$2/$1" ] || [ -e "$2/$1.before" ] || cp "$2/$1" "$2/$1.before"
-    install -D -m 755 "$built/$1" "$2/$1"
+# A machine's monitor has its virtual machine open; one started ahead of its
+# machine has none yet.
+none_runs() {
+    for monitor in $(pgrep -x virtax-vmm); do
+        if ls -l "/proc/$monitor/fd" 2> /dev/null | grep -q 'anon_inode:kvm-vm'; then
+            fail "a machine runs here, and would lose its power: stop it first (vx machine list, vx machine stop)"
+        fi
+    done
 }
 
-for program in virtax-control virtax-worker virtax-vmm virtax-ingress vx; do
-    put "$program" /usr/local/bin
+for place in $ours; do
+    [ -x "$built/${place##*/}" ] || fail "$built/${place##*/} is not there: build it first"
 done
-for program in powercut ledger; do
-    put "$program" /usr/local/bin
-done
-put fickle /usr/lib/virtax/devices
-install -D -m 644 "$here/device/programs/fickle.toml" /etc/virtax/devices/fickle.toml
+none_runs
 
-systemctl restart virtax-control
+trap 'rm -f $(printf "%s.new " $ours); systemctl start virtax-storage virtax-control virtax-worker virtax-ingress' EXIT
+for place in $ours; do
+    install -D -m 755 "$built/${place##*/}" "$place.new"
+done
 systemctl stop virtax-worker virtax-ingress
-# Monitors started ahead of their machines are of the build before.
+none_runs
+for place in $ours; do
+    [ ! -e "$place" ] || [ -e "$place.before" ] || cp -p "$place" "$place.before"
+    mv "$place.new" "$place"
+done
+install -D -m 644 "$here/device/programs/fickle.toml" /etc/virtax/devices/fickle.toml
 pkill -x virtax-vmm || true
-systemctl restart virtax-storage
+systemctl restart virtax-control virtax-storage
 systemctl start virtax-worker virtax-ingress
 echo "done: vx node list says once the worker has fickle"

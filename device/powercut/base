@@ -2,21 +2,56 @@
 # Makes the disk the scenarios boot from, and prints its id: Debian with what
 # they run in it. It needs vx, signed in, and a way out to the network.
 set -eu
-found() {
-    grep -o "$1_[0-9a-f]*" | head -1
+fail() {
+    echo "device/powercut/base: $*" >&2
+    exit 1
 }
+# The id of the kind $1 in what vx says.
+found() {
+    grep -o "\"$1_[0-9a-f]*\"" | head -1 | tr -d '"'
+}
+# Tries the rest until it does, for $1 seconds.
+within() {
+    left=$(($1 * 5))
+    shift
+    until "$@" > /dev/null 2>&1; do
+        left=$((left - 1))
+        [ "$left" -gt 0 ] || return 1
+        sleep 0.2
+    done
+}
+
+network= machine= disk=
+undo() {
+    ended=$?
+    trap - EXIT
+    if [ -n "$machine" ]; then
+        vx machine stop --force "$machine" >&2 || true
+        within 60 vx machine remove "$machine" || echo "the machine $machine is left" >&2
+    fi
+    [ -z "$network" ] || within 60 vx network remove "$network" || echo "the network $network is left" >&2
+    if [ "$ended" = 0 ]; then
+        echo "$disk"
+    elif [ -n "$disk" ]; then
+        within 60 vx disk remove "$disk" || echo "the disk $disk is left" >&2
+    fi
+    exit "$ended"
+}
+trap undo EXIT
+trap 'exit 1' HUP INT TERM
+
 network=$(vx --json network create --name powercut | found net)
+[ -n "$network" ] || fail "no network was made: is vx signed in?"
 disk=$(vx --json disk from-image docker.io/library/debian:13 --name powercut | found dsk)
+[ -n "$disk" ] || fail "no disk was made"
 vx disk wait "$disk" >&2
 machine=$(vx --json machine create "$disk" --name powercut-base --cpus 2 --memory 512M \
     --net "eth0=$network" -- sleep infinity | found mch)
-until vx machine exec "$machine" -- true 2> /dev/null; do sleep 0.2; done
-vx machine exec "$machine" -- sh -c '
+[ -n "$machine" ] || fail "no machine was made"
+within 60 vx machine exec "$machine" -- true || fail "the machine does not answer"
+vx machine exec "$machine" -- sh -ec '
     export DEBIAN_FRONTEND=noninteractive
     apt-get update -qq
     apt-get install -y -qq --no-install-recommends \
         e2fsprogs git python3 python3-lmdb python3-plyvel redis-server sqlite3
-    sync' >&2
-vx machine stop --force "$machine" >&2
-until vx machine remove "$machine" > /dev/null 2>&1; do sleep 0.2; done
-echo "$disk"
+    sync' >&2 || fail "what the scenarios run is not in it"

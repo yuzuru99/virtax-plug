@@ -24,7 +24,7 @@ use tokio::sync::mpsc::{UnboundedReceiver, unbounded_channel};
 use tokio::task::JoinSet;
 use virtax::{Client, DiskId, PointId};
 use virtax_powercut::ends;
-use virtax_powercut::lab::{Guest, Lab, Told};
+use virtax_powercut::lab::{Guest, Lab, Told, stopped};
 use virtax_powercut::report::{How, Outcome, Report, Stage};
 
 /// How long the program under test is given to come to its next flush, or to
@@ -257,7 +257,7 @@ async fn main() -> anyhow::Result<std::process::ExitCode> {
         arguments.cpus,
         arguments.memory,
         arguments.on.clone(),
-    );
+    )?;
     let done = tokio::select! {
         done = explore(&arguments, &lab) => done,
         _ = stopped() => Err(anyhow::anyhow!("stopped before it was done")),
@@ -267,18 +267,6 @@ async fn main() -> anyhow::Result<std::process::ExitCode> {
         0 => std::process::ExitCode::SUCCESS,
         _ => std::process::ExitCode::FAILURE,
     })
-}
-
-/// Told to stop, by a key or by a signal.
-async fn stopped() {
-    use tokio::signal::unix::{SignalKind, signal};
-    let Ok(mut terminated) = signal(SignalKind::terminate()) else {
-        return std::future::pending().await;
-    };
-    tokio::select! {
-        _ = tokio::signal::ctrl_c() => {}
-        _ = terminated.recv() => {}
-    }
 }
 
 /// Tries every end of every flush of the scenario; how many found something
@@ -347,7 +335,7 @@ async fn explore(arguments: &Arguments, lab: &Lab) -> anyhow::Result<usize> {
         let flush = next(&guest, &mut told, &mut said, &mut ended).await?;
         let writes = guest.tell("writes").await?;
         let writes: Vec<(u64, u64)> = serde_json::from_value(writes)?;
-        let dump = std::env::temp_dir().join(format!("powercut-{}-{number}", guest.id));
+        let dump = lab.place().join(number.to_string());
         if carries {
             guest.tell(&format!("dump {}", dump.display())).await?;
         }

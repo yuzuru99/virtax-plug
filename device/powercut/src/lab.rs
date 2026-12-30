@@ -1,8 +1,7 @@
 //! The machines the ends are tried in, each with a `fickle` disk of its own.
 
-use std::collections::BTreeSet;
-use std::path::PathBuf;
-use std::sync::{Arc, Mutex, PoisonError};
+use std::os::unix::fs::DirBuilderExt;
+use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 use anyhow::{Context, bail};
@@ -19,6 +18,9 @@ use virtax::{
 /// The disk under test, by its name in the machine and by its program's.
 const DISK: &str = "odd";
 const PROGRAM: &str = "fickle";
+/// The label of everything a run makes, with the run's own value: what a run
+/// that ends before it is done takes away again.
+const RUN: &str = "powercut-run";
 /// How long a machine is given to come back after its power went.
 const BACK: Duration = Duration::from_secs(60);
 
@@ -29,19 +31,9 @@ pub struct Lab {
     /// The worker its machines are on: this one, whose disks' programs it
     /// speaks to. Where the cluster puts them, unless given.
     on: Option<String>,
-    made: Arc<Made>,
-}
-
-/// What was made and is not taken away yet, for a run that ends before it is
-/// done.
-#[derive(Default)]
-struct Made {
-    machines: Mutex<BTreeSet<MachineId>>,
-    points: Mutex<BTreeSet<PointId>>,
-}
-
-fn lock<T>(mutex: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
-    mutex.lock().unwrap_or_else(PoisonError::into_inner)
+    run: String,
+    /// Where the run puts what goes from one disk's program to another.
+    place: PathBuf,
 }
 
 /// A machine, and the way to its disk's program.
@@ -49,7 +41,7 @@ fn lock<T>(mutex: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
 pub struct Guest {
     pub client: Client,
     pub id: MachineId,
-    made: Arc<Made>,
+    run: String,
 }
 
 /// How a command in a machine ended, and what it wrote.
@@ -107,51 +99,83 @@ fn arrived(arrival: Arrival) -> anyhow::Result<MachineId> {
 }
 
 impl Lab {
-    pub fn new(client: Client, cpus: u32, mib: u64, on: Option<String>) -> Self {
-        Self {
+    pub fn new(client: Client, cpus: u32, mib: u64, on: Option<String>) -> anyhow::Result<Self> {
+        let since = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH)?;
+        let run = format!("{}-{}", std::process::id(), since.as_millis());
+        let place = std::env::temp_dir().join(format!("powercut-{run}"));
+        std::fs::DirBuilder::new()
+            .mode(0o700)
+            .create(&place)
+            .with_context(|| format!("cannot make {}", place.display()))?;
+        Ok(Self {
             client,
             size: Size::new(cpus, Bytes::from(mib << 20)),
             on,
-            made: Arc::default(),
-        }
+            run,
+            place,
+        })
+    }
+
+    pub fn place(&self) -> &Path {
+        &self.place
     }
 
     fn guest(&self, id: MachineId) -> Guest {
-        lock(&self.made.machines).insert(id.clone());
         Guest {
             client: self.client.clone(),
             id,
-            made: self.made.clone(),
+            run: self.run.clone(),
         }
     }
 
-    /// Takes away whatever is still there.
+    /// Takes away whatever is still there of the run, and says what it could
+    /// not.
     pub async fn sweep(&self) {
-        let machines: Vec<MachineId> = lock(&self.made.machines).iter().cloned().collect();
-        let gone: Vec<_> = machines
-            .into_iter()
-            .map(|id| {
-                let guest = self.guest(id);
-                tokio::spawn(async move { guest.remove().await })
-            })
-            .collect();
-        for gone in gone {
-            let _ = gone.await;
+        if let Err(error) = std::fs::remove_dir_all(&self.place) {
+            eprintln!("{} is left: {error}", self.place.display());
         }
-        let points: Vec<PointId> = lock(&self.made.points).iter().cloned().collect();
-        for point in points {
-            let _ = self.forget(&point).await;
+        if let Err(error) = self.take_away().await {
+            eprintln!(
+                "something of this run is left, with the label {RUN}={}: {error:#}",
+                self.run
+            );
         }
+    }
+
+    async fn take_away(&self) -> anyhow::Result<()> {
+        let mut left = Ok(());
+        let mut gone = tokio::task::JoinSet::new();
+        let machines = self.client.machines().list();
+        for machine in machines.label(RUN, &self.run).await? {
+            let guest = self.guest(machine.id);
+            gone.spawn(async move { guest.remove().await });
+        }
+        while let Some(gone) = gone.join_next().await {
+            left = left.and(gone?);
+        }
+        let points = self.client.points().list();
+        for point in points.label(RUN, &self.run).await? {
+            left = left.and(self.forget(&point.id).await);
+        }
+        // A copy to boot from whose machine was not made.
+        let disks = self.client.disks().list();
+        for disk in disks.label(RUN, &self.run).await? {
+            let removed = self.client.disk(&disk.id).remove().await;
+            left = left.and(removed.map(drop).map_err(anyhow::Error::from));
+        }
+        left
     }
 
     /// A machine that boots from a copy of `base`, with a new disk.
     pub async fn boot(&self, base: &DiskId, name: &str) -> anyhow::Result<Guest> {
-        let boot = self.client.disk(base).copy().wait().await?;
+        let copy = self.client.disk(base).copy().label(RUN, &self.run);
+        let boot = copy.wait().await?;
         let mut machine = self
             .client
             .machines()
             .create_oci(&boot.id, self.size)
             .name(name)
+            .label(RUN, &self.run)
             .command(["sleep"])
             .args(["infinity"])
             .served(Served::new(DISK, PROGRAM));
@@ -168,6 +192,7 @@ impl Lab {
             .client
             .machines()
             .create_from_point(point, &boot.id)
+            .label(RUN, &self.run)
             .served(Served::new(DISK, PROGRAM));
         if let Some(on) = &self.on {
             machine = machine.on(on.as_str());
@@ -178,7 +203,6 @@ impl Lab {
     /// Takes a point away, and the disks it kept.
     pub async fn forget(&self, point: &PointId) -> anyhow::Result<()> {
         self.client.point(point).remove().await?;
-        lock(&self.made.points).remove(point);
         Ok(())
     }
 }
@@ -220,8 +244,7 @@ impl Guest {
     pub async fn point(&self) -> anyhow::Result<(PointId, Duration)> {
         let held = |state: &Value| state["held"].as_u64().unwrap_or(0);
         let before = held(&self.tell("state").await?);
-        let point = self.machine().capture().await?.id;
-        lock(&self.made.points).insert(point.clone());
+        let point = self.machine().capture().label(RUN, &self.run).await?.id;
         let since = Instant::now();
         loop {
             let state = self.tell("state").await?;
@@ -346,9 +369,9 @@ impl Guest {
 
     /// Ends the machine, and its disk with it.
     pub async fn remove(&self) -> anyhow::Result<()> {
-        self.machine().stop().force().wait().await?;
+        // One that ended already, or never started, is only removed.
+        let _ = self.machine().stop().force().wait().await;
         self.machine().remove().disks(RemoveDisks::All).await?;
-        lock(&self.made.machines).remove(&self.id);
         Ok(())
     }
 }
@@ -358,6 +381,18 @@ impl Guest {
 pub enum Told {
     Wrote(String),
     Ended(Option<i32>),
+}
+
+/// Told to stop, by a key or by a signal.
+pub async fn stopped() {
+    use tokio::signal::unix::{SignalKind, signal};
+    let Ok(mut terminated) = signal(SignalKind::terminate()) else {
+        return std::future::pending().await;
+    };
+    tokio::select! {
+        _ = tokio::signal::ctrl_c() => {}
+        _ = terminated.recv() => {}
+    }
 }
 
 fn code(ended: &Ended) -> Option<i32> {

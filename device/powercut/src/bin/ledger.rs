@@ -20,7 +20,7 @@ use clap::Parser;
 use tokio::sync::mpsc::{UnboundedReceiver, unbounded_channel};
 use tokio::task::JoinSet;
 use virtax::{Client, DiskId};
-use virtax_powercut::lab::{Guest, Lab, Told};
+use virtax_powercut::lab::{Guest, Lab, Told, stopped};
 
 const WORK: &str = "ledger";
 const BLOCK: u64 = 4096;
@@ -188,10 +188,10 @@ async fn main() -> anyhow::Result<std::process::ExitCode> {
         .as_ref()
         .and_then(|workers| workers.first());
     let on = here.or(arguments.on.as_ref()).cloned();
-    let lab = Lab::new(Client::from_env().await?, 1, 256, on);
+    let lab = Lab::new(Client::from_env().await?, 1, 256, on)?;
     let done = tokio::select! {
         done = run(&arguments, &lab) => done,
-        _ = tokio::signal::ctrl_c() => Err(anyhow::anyhow!("stopped before it was done")),
+        _ = stopped() => Err(anyhow::anyhow!("stopped before it was done")),
     };
     lab.sweep().await;
     Ok(match done? {
