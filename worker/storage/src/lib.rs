@@ -45,6 +45,11 @@ pub const METHODS: &[(&str, &[&str])] = include!(concat!(env!("OUT_DIR"), "/meth
 
 pub const BLOCKS: &str = "/run/virtax/storage/blocks.sock";
 pub const LINK: &str = "/run/virtax/storage/link.sock";
+/// The largest message between the worker and this server: one with a
+/// machine's saved state in it, which has the states of its devices' own
+/// programs. One larger would end the conversation, and be given again when
+/// it begins anew, without end.
+pub const MOST_MESSAGE: usize = 136 << 20;
 
 pub struct Sockets {
     pub blocks: PathBuf,
@@ -530,7 +535,9 @@ pub async fn serve(
                 storage_link_server::StorageLinkServer::new(link::LinkService {
                     link: link.clone(),
                     orders,
-                }),
+                })
+                .max_decoding_message_size(MOST_MESSAGE)
+                .max_encoding_message_size(MOST_MESSAGE),
             )),
             &sockets.link,
             stop,

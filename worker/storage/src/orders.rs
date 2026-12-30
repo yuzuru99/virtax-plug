@@ -13,7 +13,7 @@ use crate::engine::{
 };
 use crate::link::Link;
 use crate::memory::Module;
-use crate::wire::{self, Order};
+use crate::wire::{self, Order, Saved};
 
 /// How often the places of an order to delete still running are said
 /// again to the worker: well within the bound it holds them by (600 s).
@@ -67,7 +67,7 @@ enum Job {
     Bring(MemoryLayerName),
     Keep {
         point: PointId,
-        state: Vec<u8>,
+        state: Saved,
         seen: Option<SeenFile>,
     },
     Fetch {
@@ -181,7 +181,7 @@ impl Job {
                 Self::Keep { point, state, seen } => {
                     crate::ordered::Order::Keep(crate::OrderKeep {
                         point: point.as_str().to_owned(),
-                        state: state.clone(),
+                        state: state.0.clone(),
                         seen: seen.as_ref().map(wire::seen_out),
                     })
                 }
@@ -657,7 +657,7 @@ impl Orders {
                 });
             }
             Job::Keep { point, state, seen } => {
-                let kept = self.engine.keep_state_seeing(point, state, seen.as_ref());
+                let kept = self.engine.keep_state_seeing(point, &state.0, seen.as_ref());
                 self.engine.keep_ended(point);
                 kept?;
             }

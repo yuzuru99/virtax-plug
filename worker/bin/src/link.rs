@@ -1423,7 +1423,10 @@ async fn talk<C: Cluster>(
     let mut connected_before = false;
     let mut in_flight: Vec<(Order, Option<virtax_program::TraceContext>)> = Vec::new();
     loop {
-        let mut client = StorageLinkClient::new(virtax_program::unix_channel(&at));
+        const _: () = assert!(virtax_vmm::MOST_SAVED < virtax_storage::MOST_MESSAGE);
+        let mut client = StorageLinkClient::new(virtax_program::unix_channel(&at))
+            .max_decoding_message_size(virtax_storage::MOST_MESSAGE)
+            .max_encoding_message_size(virtax_storage::MOST_MESSAGE);
         let (sending, sent) = mpsc::channel(256);
         let mut said = match client.talk(ReceiverStream::new(sent)).await {
             Ok(said) => said.into_inner(),

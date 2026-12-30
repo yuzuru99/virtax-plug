@@ -14,12 +14,19 @@
 //!
 //! - `delay MS`: a write is answered this much later.
 //! - `hold WHAT`: `writes`, `flushes`, `all` or `nothing` is kept unanswered.
-//! - `go`, `go error`: what is kept is answered, done or failed.
-//! - `cut`, then `all`, `none`, a mask such as `0b1011` (the first write the
-//!   last digit), or `seed N`: the power goes, and of the writes that were not
-//!   certain, in their order, those said are on the medium. `seed` leaves some
-//!   of them there in part. The disk answers nothing more until its machine
-//!   resets it.
+//! - `go`, `go error`, `go lost`: what is kept is answered: done, failed, or
+//!   failed with what the cache held gone, as a disk that reset itself has it.
+//! - `cut LEFT`: the power goes, and of the writes that were not certain, in
+//!   their order, those `LEFT` says are on the medium: `all`, `none`, a mask
+//!   such as `0b1011` (the first write the last digit), `seed N` for some of
+//!   them, or `torn N` for some of them, and of some only a part. The disk
+//!   answers nothing more until its machine resets it.
+//! - `dump PATH`: writes what the disk holds to a file, the writes that are
+//!   not certain apart from the rest.
+//! - `wear PATH LEFT`: the disk is the one in that file from now on, after the
+//!   power went as `LEFT` says: a disk taken out of one machine and put in
+//!   another.
+//! - `writes`: where each write that is not certain goes, and its size.
 //! - `state`.
 
 use std::collections::BTreeMap;
@@ -82,7 +89,10 @@ impl Pages {
 }
 
 /// A write that is not certain on the medium.
+#[derive(Clone)]
 struct Uncertain {
+    /// Its place among the writes answered, from 1 on.
+    number: u64,
     at: u64,
     bytes: Vec<u8>,
 }
@@ -91,6 +101,8 @@ struct Uncertain {
 struct Kept {
     ticket: Ticket,
     due: Option<Duration>,
+    /// The last write answered when it came: what a flush makes certain.
+    after: u64,
 }
 
 /// What a request is, read from the machine.
@@ -109,6 +121,50 @@ struct Holds {
     flushes: bool,
 }
 
+fn put_writes(out: &mut Out, writes: &[Uncertain]) {
+    out.u32(writes.len() as u32);
+    for write in writes {
+        out.u64(write.number).u64(write.at).bytes(&write.bytes);
+    }
+}
+
+fn take_writes(from: &mut In) -> anyhow::Result<Vec<Uncertain>> {
+    (0..from.u32()?)
+        .map(|_| {
+            Ok(Uncertain {
+                number: from.u64()?,
+                at: from.u64()?,
+                bytes: from.bytes()?.to_vec(),
+            })
+        })
+        .collect()
+}
+
+fn put_pages(out: &mut Out, pages: &Pages) {
+    let zeros = [0; PAGE];
+    let pages = || pages.0.iter().filter(|(_, page)| ***page != zeros);
+    out.u32(pages().count() as u32);
+    for (number, page) in pages() {
+        out.u64(*number);
+        out.0.extend_from_slice(&page[..]);
+    }
+}
+
+fn take_pages(from: &mut In) -> anyhow::Result<Pages> {
+    let pages = (0..from.u32()?)
+        .map(|_| {
+            let number = from.u64()?;
+            let (page, left) = from
+                .0
+                .split_first_chunk::<PAGE>()
+                .context("the state is cut short")?;
+            from.0 = left;
+            Ok((number, Arc::new(*page)))
+        })
+        .collect::<anyhow::Result<_>>()?;
+    Ok(Pages(pages))
+}
+
 struct Fickle {
     size: u64,
     /// What is on the medium for certain.
@@ -122,6 +178,9 @@ struct Fickle {
     /// The power is gone: nothing is answered until a reset.
     dark: bool,
     done: [u64; 3],
+    /// How often this program's machine was held and went on, and for how
+    /// long the last time.
+    held: (u64, Duration),
     told: Receiver<Said>,
     _listening: Listening,
 }
@@ -158,15 +217,87 @@ impl Dice {
 /// Which of the writes that are not certain are on the medium once the power
 /// is gone.
 enum Left {
-    Mask(u128),
+    These(Vec<bool>),
     All,
+    /// Some of them, whole.
     Seed(u64),
+    /// Some of them, and of some only a part.
+    Torn(u64),
+}
+
+/// How a request ends.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum End {
+    Done,
+    Error,
+    /// An error, and what the cache held is gone.
+    Lost,
+}
+
+fn number<T: std::str::FromStr>(word: &str) -> Result<T, String> {
+    word.parse().map_err(|_| format!("{word} is no number"))
+}
+
+impl Left {
+    fn parse(words: &[&str]) -> Result<Self, String> {
+        Ok(match words {
+            ["all"] => Self::All,
+            ["none"] => Self::These(Vec::new()),
+            ["seed", seed] => Self::Seed(number(seed)?),
+            ["torn", seed] => Self::Torn(number(seed)?),
+            [mask] => Self::These(
+                mask.strip_prefix("0b")
+                    .unwrap_or("?")
+                    .chars()
+                    .rev()
+                    .map(|digit| match digit {
+                        '0' => Ok(false),
+                        '1' => Ok(true),
+                        _ => Err(format!("{mask} is no mask, such as 0b1011")),
+                    })
+                    .collect::<Result<_, _>>()?,
+            ),
+            _ => return Err("what is left is all, none, a mask, seed N or torn N".into()),
+        })
+    }
+
+    /// The power goes on a disk with `medium`: what of `uncertain` is on it.
+    fn on(&self, medium: &mut Pages, uncertain: &[Uncertain]) {
+        let mut dice = Dice(match self {
+            Self::Seed(seed) | Self::Torn(seed) => *seed,
+            _ => 0,
+        });
+        for (index, write) in uncertain.iter().enumerate() {
+            let whole = match self {
+                Self::All => true,
+                Self::These(these) => these.get(index).copied().unwrap_or(false),
+                Self::Seed(_) => dice.next().is_multiple_of(2),
+                // Whole, not at all, or some of its sectors: a disk writes a
+                // sector whole or not, and nothing more is promised of it.
+                Self::Torn(_) => match dice.next() % 4 {
+                    0 => false,
+                    1 | 2 => true,
+                    _ => {
+                        for (sector, bytes) in write.bytes.chunks(SECTOR).enumerate() {
+                            if dice.next().is_multiple_of(2) {
+                                medium.write(write.at + (sector * SECTOR) as u64, bytes);
+                            }
+                        }
+                        false
+                    }
+                },
+            };
+            if whole {
+                medium.write(write.at, &write.bytes);
+            }
+        }
+    }
 }
 
 impl Fickle {
     /// Answers the request with `status`, doing it first when it is to be
     /// done.
-    fn answer(&mut self, machine: &mut Machine, ticket: Ticket, fails: bool) {
+    fn answer(&mut self, machine: &mut Machine, ticket: Ticket, after: u64, end: End) {
         let Some(asked) = asked(machine, ticket) else {
             machine.answer(ticket, 0);
             return;
@@ -177,7 +308,13 @@ impl Fickle {
             .is_some_and(|end| end <= self.size);
         let mut given = 0;
         let status = match asked.kind {
-            _ if fails => FAILED,
+            _ if end != End::Done => {
+                if end == End::Lost && asked.kind == FLUSH {
+                    self.cache.retain(|write| write.number > after);
+                    self.look();
+                }
+                FAILED
+            }
             READ if fits => {
                 let mut bytes = vec![0; asked.size];
                 self.seen.read(asked.at, &mut bytes);
@@ -187,16 +324,21 @@ impl Fickle {
             WRITE if fits => {
                 let bytes = machine.read(ticket, 16, usize::MAX);
                 self.seen.write(asked.at, &bytes);
+                self.done[0] += 1;
                 self.cache.push(Uncertain {
+                    number: self.done[0],
                     at: asked.at,
                     bytes,
                 });
-                self.done[0] += 1;
                 OK
             }
             FLUSH => {
-                self.cache.clear();
-                self.medium = self.seen.clone();
+                // What was answered before the flush came, and no more: a write
+                // made while it was under way is as uncertain as before.
+                let certain = self.cache.partition_point(|write| write.number <= after);
+                for write in self.cache.drain(..certain) {
+                    self.medium.write(write.at, &write.bytes);
+                }
                 self.done[1] += 1;
                 OK
             }
@@ -222,11 +364,19 @@ impl Fickle {
             .iter()
             .position(|kept| kept.due.is_some_and(|due| due <= now))
         {
-            let ticket = self.kept.remove(at).ticket;
-            self.answer(machine, ticket, false);
+            let kept = self.kept.remove(at);
+            self.answer(machine, kept.ticket, kept.after, End::Done);
         }
         if let Some(next) = self.kept.iter().filter_map(|kept| kept.due).min() {
             machine.wake_at(next);
+        }
+    }
+
+    /// What a read finds, told from what the medium and the cache hold.
+    fn look(&mut self) {
+        self.seen = self.medium.clone();
+        for write in &self.cache {
+            self.seen.write(write.at, &write.bytes);
         }
     }
 
@@ -236,67 +386,54 @@ impl Fickle {
         let under = self.kept.iter().filter_map(|kept| {
             let asked = asked(machine, kept.ticket).filter(|asked| asked.kind == WRITE)?;
             Some(Uncertain {
+                number: u64::MAX,
                 at: asked.at,
                 bytes: machine.read(kept.ticket, 16, usize::MAX),
             })
         });
-        self.cache
-            .iter()
-            .map(|write| Uncertain {
-                at: write.at,
-                bytes: write.bytes.clone(),
-            })
-            .chain(under)
-            .collect()
+        self.cache.iter().cloned().chain(under).collect()
     }
 
     fn cut(&mut self, machine: &Machine, left: &Left) {
         let uncertain = self.uncertain(machine);
-        let mut dice = Dice(match left {
-            Left::Seed(seed) => *seed,
-            _ => 0,
-        });
-        for (index, write) in uncertain.iter().enumerate() {
-            match left {
-                Left::All => self.medium.write(write.at, &write.bytes),
-                Left::Mask(mask) if index < 128 && mask >> index & 1 != 0 => {
-                    self.medium.write(write.at, &write.bytes);
-                }
-                Left::Mask(_) => {}
-                // Whole, not at all, or some of its sectors: a disk writes a
-                // sector whole or not, and nothing more is promised of it.
-                Left::Seed(_) => match dice.next() % 4 {
-                    0 => {}
-                    1 | 2 => self.medium.write(write.at, &write.bytes),
-                    _ => {
-                        for (sector, bytes) in write.bytes.chunks(SECTOR).enumerate() {
-                            if dice.next().is_multiple_of(2) {
-                                self.medium
-                                    .write(write.at + (sector * SECTOR) as u64, bytes);
-                            }
-                        }
-                    }
-                },
-            }
-        }
-        self.seen = self.medium.clone();
+        left.on(&mut self.medium, &uncertain);
         self.cache.clear();
+        self.look();
         self.dark = true;
+    }
+
+    fn dump(&self, machine: &Machine, path: &str) -> anyhow::Result<()> {
+        let mut out = Out::default();
+        out.u64(self.size);
+        put_writes(&mut out, &self.uncertain(machine));
+        put_pages(&mut out, &self.medium);
+        std::fs::write(path, out.0).with_context(|| format!("cannot write {path}"))
+    }
+
+    fn wear(&mut self, path: &str, left: &Left) -> anyhow::Result<()> {
+        let bytes = std::fs::read(path).with_context(|| format!("cannot read {path}"))?;
+        let mut worn = In(&bytes);
+        let size = worn.u64()?;
+        anyhow::ensure!(
+            size == self.size,
+            "the disk in {path} has {size} bytes, and this one {}",
+            self.size
+        );
+        let uncertain = take_writes(&mut worn)?;
+        self.medium = take_pages(&mut worn)?;
+        worn.done()?;
+        left.on(&mut self.medium, &uncertain);
+        self.cache.clear();
+        self.look();
+        Ok(())
     }
 
     fn hear(&mut self, machine: &mut Machine, line: &str) -> Result<(), String> {
         let words: Vec<&str> = line.split_whitespace().collect();
-        let number = |word: &str| -> Result<u128, String> {
-            match word.strip_prefix("0b") {
-                Some(digits) => u128::from_str_radix(digits, 2),
-                None => word.parse(),
-            }
-            .map_err(|_| format!("{word} is no number"))
-        };
         match words.as_slice() {
-            ["state"] => {}
+            ["state" | "writes"] => {}
             ["delay", ms] => {
-                self.delay = Duration::from_millis(u64::try_from(number(ms)?).unwrap_or(u64::MAX));
+                self.delay = Duration::from_millis(number(ms)?);
             }
             ["hold", what] => {
                 self.holds = match *what {
@@ -320,30 +457,39 @@ impl Fickle {
                 };
             }
             ["go", how @ ..] => {
-                let fails = match how {
-                    [] => false,
-                    ["error"] => true,
-                    _ => return Err("go says error or nothing".into()),
+                let end = match how {
+                    [] => End::Done,
+                    ["error"] => End::Error,
+                    ["lost"] => End::Lost,
+                    _ => return Err("go says error, lost or nothing".into()),
                 };
                 if !self.dark {
                     for kept in std::mem::take(&mut self.kept) {
-                        self.answer(machine, kept.ticket, fails);
+                        self.answer(machine, kept.ticket, kept.after, end);
                     }
                 }
             }
             ["cut", what @ ..] => {
-                let left = match what {
-                    ["all"] => Left::All,
-                    ["none"] => Left::Mask(0),
-                    ["seed", seed] => Left::Seed(number(seed)? as u64),
-                    [mask] => Left::Mask(number(mask)?),
-                    _ => return Err("cut says what is left on the medium".into()),
-                };
-                self.cut(machine, &left);
+                self.cut(machine, &Left::parse(what)?);
             }
+            ["dump", path] => self
+                .dump(machine, path)
+                .map_err(|error| format!("{error:#}"))?,
+            ["wear", path, left @ ..] => self
+                .wear(path, &Left::parse(left)?)
+                .map_err(|error| format!("{error:#}"))?,
             _ => return Err(format!("not known: {line}")),
         }
         Ok(())
+    }
+
+    fn writes(&self, machine: &Machine) -> String {
+        let writes: Vec<String> = self
+            .uncertain(machine)
+            .iter()
+            .map(|write| format!("[{}, {}]", write.at, write.bytes.len()))
+            .collect();
+        format!("[{}]", writes.join(", "))
     }
 
     fn state(&self, machine: &Machine) -> String {
@@ -354,7 +500,7 @@ impl Fickle {
                 .count()
         };
         format!(
-            "{{\"now\": {:.6}, \"dark\": {}, \"uncertain\": {}, \"cached\": {}, \"writes_under_way\": {}, \"flushes_under_way\": {}, \"written\": {}, \"flushed\": {}, \"failed\": {}, \"pages\": {}}}",
+            "{{\"now\": {:.6}, \"dark\": {}, \"uncertain\": {}, \"cached\": {}, \"writes_under_way\": {}, \"flushes_under_way\": {}, \"written\": {}, \"flushed\": {}, \"failed\": {}, \"pages\": {}, \"held\": {}, \"held_ms\": {:.3}}}",
             machine.now().as_secs_f64(),
             self.dark,
             self.cache.len() + under(WRITE),
@@ -364,7 +510,9 @@ impl Fickle {
             self.done[0],
             self.done[1],
             self.done[2],
-            self.medium.0.len()
+            self.medium.0.len(),
+            self.held.0,
+            self.held.1.as_secs_f64() * 1e3
         )
     }
 }
@@ -398,9 +546,13 @@ impl Device for Fickle {
         let due = match kind {
             _ if held => None,
             Some(WRITE) if !self.delay.is_zero() => Some(machine.now() + self.delay),
-            _ => return self.answer(machine, ticket, false),
+            _ => return self.answer(machine, ticket, self.done[0], End::Done),
         };
-        self.kept.push(Kept { ticket, due });
+        self.kept.push(Kept {
+            ticket,
+            due,
+            after: self.done[0],
+        });
         if let Some(due) = due {
             machine.wake_at(due);
         }
@@ -409,12 +561,17 @@ impl Device for Fickle {
     fn woken(&mut self, machine: &mut Machine) {
         while let Ok(said) = self.told.try_recv() {
             let answer = match self.hear(machine, &said.line) {
+                Ok(()) if said.line.trim() == "writes" => self.writes(machine),
                 Ok(()) => self.state(machine),
                 Err(wrong) => format!("{{\"wrong\": \"{wrong}\"}}"),
             };
             said.answer(answer);
         }
         self.settle(machine);
+    }
+
+    fn resumed(&mut self, _machine: &mut Machine, held: Duration) {
+        self.held = (self.held.0 + 1, held);
     }
 
     fn save(&self) -> Vec<u8> {
@@ -434,19 +591,11 @@ impl Device for Fickle {
             out.u32(kept.ticket.0)
                 .u64(kept.due.map_or(u64::MAX, |due| {
                     u64::try_from(due.as_nanos()).unwrap_or(u64::MAX - 1)
-                }));
+                }))
+                .u64(kept.after);
         }
-        out.u32(self.cache.len() as u32);
-        for write in &self.cache {
-            out.u64(write.at).bytes(&write.bytes);
-        }
-        let zeros = [0; PAGE];
-        let pages = || self.medium.0.iter().filter(|(_, page)| ***page != zeros);
-        out.u32(pages().count() as u32);
-        for (number, page) in pages() {
-            out.u64(*number);
-            out.0.extend_from_slice(&page[..]);
-        }
+        put_writes(&mut out, &self.cache);
+        put_pages(&mut out, &self.medium);
         out.0
     }
 
@@ -470,34 +619,13 @@ impl Device for Fickle {
                     due: Some(state.u64()?)
                         .filter(|due| *due != u64::MAX)
                         .map(Duration::from_nanos),
+                    after: state.u64()?,
                 })
             })
             .collect::<anyhow::Result<_>>()?;
-        self.cache = (0..state.u32()?)
-            .map(|_| {
-                Ok(Uncertain {
-                    at: state.u64()?,
-                    bytes: state.bytes()?.to_vec(),
-                })
-            })
-            .collect::<anyhow::Result<_>>()?;
-        self.medium = Pages(
-            (0..state.u32()?)
-                .map(|_| {
-                    let number = state.u64()?;
-                    let (page, left) = state
-                        .0
-                        .split_first_chunk::<PAGE>()
-                        .context("the state is cut short")?;
-                    state.0 = left;
-                    Ok((number, Arc::new(*page)))
-                })
-                .collect::<anyhow::Result<_>>()?,
-        );
-        self.seen = self.medium.clone();
-        for write in &self.cache {
-            self.seen.write(write.at, &write.bytes);
-        }
+        self.cache = take_writes(&mut state)?;
+        self.medium = take_pages(&mut state)?;
+        self.look();
         state.done()
     }
 
@@ -532,6 +660,7 @@ fn main() -> anyhow::Result<()> {
             kept: Vec::new(),
             dark: false,
             done: [0; 3],
+            held: (0, Duration::ZERO),
             told,
             _listening: listening,
         })

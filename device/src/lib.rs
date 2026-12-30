@@ -57,6 +57,7 @@ mod state;
 
 use std::os::fd::{FromRawFd, OwnedFd};
 use std::os::unix::net::{UnixListener, UnixStream};
+use std::time::Duration;
 
 use anyhow::Context;
 pub use machine::{Machine, Ticket};
@@ -102,6 +103,10 @@ pub trait Device {
     /// their numbers. The device goes on after it: a machine that is captured
     /// runs on.
     fn save(&self) -> Vec<u8>;
+
+    /// The machine goes on, with this same program, after it was held for
+    /// `held`: it was captured meanwhile, say.
+    fn resumed(&mut self, _machine: &mut Machine, _held: Duration) {}
 
     /// Takes `state`, which another run of the device saved, before the
     /// machine runs. The tickets it had open then are open again.

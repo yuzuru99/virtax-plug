@@ -485,6 +485,17 @@ pub fn told(told: &Told) -> crate::Told {
     }
 }
 
+/// A machine's saved state, shown by its size alone: it may have many
+/// mebibytes, and orders are logged as they come.
+#[derive(Clone, PartialEq, Eq)]
+pub struct Saved(pub Vec<u8>);
+
+impl std::fmt::Debug for Saved {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{} bytes", self.0.len())
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Order {
     /// Layers and points' states to keep whole on this worker's disk.
@@ -511,7 +522,7 @@ pub enum Order {
     Bring(Vec<MemoryLayerName>),
     Keep {
         point: PointId,
-        state: Vec<u8>,
+        state: Saved,
         seen: Option<SeenFile>,
     },
     Fetch {
@@ -599,7 +610,7 @@ pub fn order(ordered: crate::Ordered) -> Result<Order, Unreadable> {
             .map(Order::Bring),
         Some(crate::ordered::Order::Keep(keep)) => Ok(Order::Keep {
             point: point_id(keep.point)?,
-            state: keep.state,
+            state: Saved(keep.state),
             seen: keep.seen.map(seen_in),
         }),
         Some(crate::ordered::Order::Fetch(fetch)) => Ok(Order::Fetch {

@@ -122,7 +122,10 @@ impl<D: Device> Served<D> {
         if let Some(tickets) = self.again.take() {
             self.machine.open_again(&tickets)?;
         }
-        self.machine.go();
+        let held = self.machine.go();
+        if let Some(held) = held {
+            self.device.resumed(&mut self.machine, held);
+        }
         if !self.started {
             self.started = true;
             let features = self.features & !PROTOCOL_FEATURES;

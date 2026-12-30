@@ -68,6 +68,8 @@ pub struct Machine {
     /// set going, and since when it runs.
     spent: Duration,
     since: Option<Instant>,
+    /// When this program's machine was last held, while it is.
+    held: Option<Instant>,
     pub(crate) wake: Option<Duration>,
     pub(crate) config_changed: bool,
 }
@@ -90,6 +92,7 @@ impl Machine {
             open: Vec::new(),
             spent: Duration::ZERO,
             since: None,
+            held: None,
             wake: None,
             config_changed: false,
         })
@@ -247,13 +250,16 @@ impl Machine {
         self.since.is_some()
     }
 
-    pub(crate) fn go(&mut self) {
+    /// Sets the device's time going; how long it was held, when it was.
+    pub(crate) fn go(&mut self) -> Option<Duration> {
         self.since.get_or_insert_with(Instant::now);
+        self.held.take().map(|held| held.elapsed())
     }
 
     pub(crate) fn hold(&mut self) {
         self.spent = self.now();
         self.since = None;
+        self.held = Some(Instant::now());
     }
 
     /// Opens again, in their order, the tickets a state had open: each names
@@ -291,6 +297,7 @@ impl Machine {
         self.open.clear();
         self.wake = None;
         self.since = None;
+        self.held = None;
         for ring in &mut self.rings {
             ring.queue.reset();
             ring.enabled = false;

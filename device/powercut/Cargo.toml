@@ -1,0 +1,23 @@
+[package]
+name = "virtax-powercut"
+description = "One fsync, every power failure: forks a machine whose disk is in the middle of a flush, and ends the flush in every way a power cut can"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+license = "Apache-2.0"
+
+[[bin]]
+name = "powercut"
+path = "src/main.rs"
+
+[dependencies]
+anyhow.workspace = true
+clap.workspace = true
+serde_json.workspace = true
+tokio = { workspace = true, features = ["io-util", "sync"] }
+tokio-stream.workspace = true
+virtax.workspace = true
+
+[lints]
+workspace = true

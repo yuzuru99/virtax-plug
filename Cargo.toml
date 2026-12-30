@@ -11,6 +11,7 @@ members = [
     "control/bin",
     "control/license",
     "device",
+    "device/powercut",
     "device/programs",
     "fabric",
     "fabric/endpoint",
