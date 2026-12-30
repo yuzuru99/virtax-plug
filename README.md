@@ -266,7 +266,7 @@ In a cluster of several workers, `--on NAME` says which one this is: the tools s
 
 ```sh
 cargo test -p virtax-device -p virtax-powercut
-sudo -E cargo test -p virtax-vmm --lib -- --ignored served     # needs /dev/kvm
+sudo -E cargo test -p virtax-vmm --lib -- --ignored served::tests     # needs /dev/kvm
 ```
 
 The first has a machine that means harm put on a queue what no driver would. The second is thirteen tests of the monitor's side against a program that runs as a worker's would: a request under way in three forks, a device's clock over a hold, every request answered once over 200 stops, and programs that hang, say too much, or end at the worst moment.
