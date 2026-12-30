@@ -192,9 +192,9 @@ impl Bench {
         .await
         .context("the program did not end after its flush failed")?;
         let after = format!(
-            "it ended with {}, and said: {}",
+            "it ended with {}, and said last: {}",
             code.map_or("a signal".to_owned(), |code| code.to_string()),
-            said.trim().replace('\n', " | ")
+            said.lines().last().unwrap_or("nothing").trim()
         );
         let ran = fork
             .cut("none", &self.boot, &self.scenario.check, &said)
@@ -272,7 +272,8 @@ async fn stopped() {
     }
 }
 
-/// Tries every end of every flush of the scenario; how many were broken.
+/// Tries every end of every flush of the scenario; how many found something
+/// wrong.
 async fn explore(arguments: &Arguments, lab: &Lab) -> anyhow::Result<usize> {
     let scenario = Scenario::read(&arguments.scenario, &arguments.env)?;
     let base: DiskId = arguments.base.as_str().into();
@@ -378,7 +379,7 @@ async fn explore(arguments: &Arguments, lab: &Lab) -> anyhow::Result<usize> {
         std::fs::write(path, report.json()?)
             .with_context(|| format!("cannot write {}", path.display()))?;
     }
-    Ok(report.broken())
+    Ok(report.wrong())
 }
 
 /// Tries every end of one moment.

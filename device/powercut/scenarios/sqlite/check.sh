@@ -6,5 +6,5 @@ all=$(sqlite3 /data/bank.db 'SELECT sum(money) FROM account;' 2>&1)
 [ "$all" = 1000 ] || { echo "the money is $all, not 1000"; exit 1; }
 moved=$(( ($(sqlite3 /data/bank.db "SELECT money FROM account WHERE name = 'b';") - 500) / 100 ))
 said=$(printf '%s\n' "$SAID" | grep -c moved)
-[ "$moved" -ge "$said" ] || { echo "it said moved $said times, and $moved are there"; exit 1; }
+[ "$moved" -ge "$said" ] || { echo "it said moved $said times, and $moved are there"; exit 2; }
 echo "whole, moved $moved"

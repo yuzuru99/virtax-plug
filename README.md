@@ -165,7 +165,7 @@ sudo -E powercut --base DISK device/powercut/scenarios/git --env THEN=8 --how ca
 sudo -E ledger --base DISK
 ```
 
-A scenario is three scripts: `setup.sh` makes the disk, `work.sh` is the program under test, and `check.sh` ends with 1 when what it finds is wrong, with what `work.sh` had said by then in `$SAID`.
+A scenario is three scripts: `setup.sh` makes the disk, `work.sh` is the program under test, and `check.sh` ends with 1 when what it finds is damaged and with 2 when it is sound but something `work.sh` had said was done (it is in `$SAID`) is not there.
 
 ## Tests
 

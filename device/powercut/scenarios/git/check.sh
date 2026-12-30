@@ -11,6 +11,6 @@ if ! wrong=$(git fsck --full 2>&1); then
 fi
 case "$SAID" in
 *committed*)
-    [ "$(git log -1 --format=%s)" = second ] || { echo "it said committed, and the commit is not there"; exit 1; } ;;
+    [ "$(git log -1 --format=%s)" = second ] || { echo "it said committed, and the commit is not there"; exit 2; } ;;
 esac
 echo "whole, at the commit $(git log -1 --format=%s)"

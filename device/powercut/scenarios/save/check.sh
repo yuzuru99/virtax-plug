@@ -12,7 +12,7 @@ elif there != old:
     sys.exit(1)
 elif "saved" in os.environ["SAID"]:
     print("it said saved, and the settings are the old ones")
-    sys.exit(1)
+    sys.exit(2)
 else:
     print("whole, the old settings")
 PY

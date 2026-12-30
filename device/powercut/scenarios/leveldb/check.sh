@@ -9,12 +9,12 @@ try:
 except Exception as error:
     print("leveldb:", type(error).__name__, str(error)[:120])
     sys.exit(1)
-said = os.environ["SAID"].count("put")
+said = sum(line.startswith("put ") for line in os.environ["SAID"].splitlines())
 if left != right:
     print(f"half a batch is there: {left} and {right}")
     sys.exit(1)
 if left < said:
     print(f"it said {said} were put, and {left} are there")
-    sys.exit(1)
+    sys.exit(2)
 print(f"whole, {left} put")
 PY

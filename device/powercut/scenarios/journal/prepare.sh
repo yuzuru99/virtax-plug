@@ -32,6 +32,6 @@ else:
         sys.exit(1)
     if "saved" in os.environ["SAID"] and not committed:
         print("it said saved, and nothing is")
-        sys.exit(1)
+        sys.exit(2)
     print("committed" if committed else f"not committed, {records} records")
 PY

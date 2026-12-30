@@ -33,10 +33,48 @@ impl How {
     }
 }
 
+/// What was found on the disk, as the check's code says.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Found {
+    /// All of it is as it should be: 0.
+    Whole,
+    /// It is sound, and something the program said was done is not there: 2.
+    Lost,
+    /// It is damaged: anything else.
+    Broken,
+}
+
+impl Found {
+    /// How it is drawn.
+    fn mark(self) -> &'static str {
+        match self {
+            Self::Whole => "·",
+            Self::Lost => "o",
+            Self::Broken => "#",
+        }
+    }
+
+    fn color(self) -> &'static str {
+        match self {
+            Self::Whole => "32",
+            Self::Lost => "1;33",
+            Self::Broken => "1;31",
+        }
+    }
+
+    fn name(self) -> &'static str {
+        match self {
+            Self::Whole => "whole",
+            Self::Lost => "lost",
+            Self::Broken => "broken",
+        }
+    }
+}
+
 pub struct Outcome {
     pub how: How,
     pub left: String,
-    pub whole: bool,
+    pub found: Found,
     /// The last thing its check said.
     pub why: String,
     /// What the program did after its flush failed.
@@ -57,7 +95,11 @@ impl Outcome {
         Self {
             how,
             left: left.to_owned(),
-            whole: ran.code == Some(0),
+            found: match ran.code {
+                Some(0) => Found::Whole,
+                Some(2) => Found::Lost,
+                _ => Found::Broken,
+            },
             why: ran.last(),
             after: after.to_owned(),
             forked,
@@ -105,13 +147,13 @@ impl Stage {
     /// Both ways of looking at the same disk, where both were tried: how
     /// many, and how many say the same.
     fn agreed(&self) -> (usize, usize) {
-        let carried: BTreeMap<&str, bool> = self
+        let carried: BTreeMap<&str, Found> = self
             .cuts(How::Carry)
-            .map(|outcome| (outcome.left.as_str(), outcome.whole))
+            .map(|outcome| (outcome.left.as_str(), outcome.found))
             .collect();
         let both: Vec<bool> = self
             .cuts(How::Reboot)
-            .filter_map(|outcome| Some(*carried.get(outcome.left.as_str())? == outcome.whole))
+            .filter_map(|outcome| Some(*carried.get(outcome.left.as_str())? == outcome.found))
             .collect();
         (both.len(), both.iter().filter(|same| **same).count())
     }
@@ -195,23 +237,18 @@ impl Report {
             for row in cuts.chunks(64) {
                 let row: String = row
                     .iter()
-                    .map(|outcome| match outcome.whole {
-                        true => self.paint("32", "·"),
-                        false => self.paint("1;31", "#"),
-                    })
+                    .map(|outcome| self.paint(outcome.found.color(), outcome.found.mark()))
                     .collect();
                 println!("  {row}");
             }
-            let broken = cuts.iter().filter(|outcome| !outcome.whole).count();
-            let words = format!("{broken} broken");
             println!(
                 "  {} power cuts ({}), {}",
                 cuts.len(),
                 how.name(),
-                self.paint(if broken == 0 { "32" } else { "1;31" }, &words)
+                self.tally(cuts.iter().copied())
             );
             let mut reasons: BTreeMap<&str, (usize, &str)> = BTreeMap::new();
-            for outcome in cuts.iter().filter(|outcome| !outcome.whole) {
+            for outcome in cuts.iter().filter(|outcome| outcome.found != Found::Whole) {
                 let reason = reasons
                     .entry(outcome.why.as_str())
                     .or_insert((0, outcome.left.as_str()));
@@ -234,10 +271,7 @@ impl Report {
                 "  {}: {}\n    then the power went: {}",
                 outcome.how.name(),
                 outcome.after,
-                match outcome.whole {
-                    true => self.paint("32", &outcome.why),
-                    false => self.paint("1;31", &outcome.why),
-                }
+                self.paint(outcome.found.color(), &outcome.why)
             );
         }
         println!();
@@ -247,8 +281,35 @@ impl Report {
         self.stages.iter().flat_map(|stage| &stage.outcomes)
     }
 
-    pub fn broken(&self) -> usize {
-        self.outcomes().filter(|outcome| !outcome.whole).count()
+    /// How many ends found something wrong.
+    pub fn wrong(&self) -> usize {
+        self.outcomes()
+            .filter(|outcome| outcome.found != Found::Whole)
+            .count()
+    }
+
+    /// How many of `outcomes` are broken, and how many lost something.
+    fn tally<'a>(&self, outcomes: impl Iterator<Item = &'a Outcome>) -> String {
+        let (mut broken, mut lost) = (0, 0);
+        for outcome in outcomes {
+            match outcome.found {
+                Found::Whole => {}
+                Found::Lost => lost += 1,
+                Found::Broken => broken += 1,
+            }
+        }
+        let count = |number: usize, found: Found| {
+            let color = match number {
+                0 => Found::Whole.color(),
+                _ => found.color(),
+            };
+            self.paint(color, &format!("{number} {}", found.name()))
+        };
+        format!(
+            "{}, {}",
+            count(broken, Found::Broken),
+            count(lost, Found::Lost)
+        )
     }
 
     pub fn end(&mut self, ended: Option<i32>, said: &str) {
@@ -263,12 +324,11 @@ impl Report {
                 .get((forked.len() * part / 100).min(forked.len().saturating_sub(1)))
                 .map_or(0.0, |took| took.as_secs_f64() * 1e3)
         };
-        let broken = format!("{} broken", self.broken());
         println!(
             "{count} ends in {:.1} s ({:.0} a minute), {}; a fork is up in {:.0} ms ({:.0} ms at worst in 99 of 100)",
             self.took.as_secs_f64(),
             count as f64 * 60.0 / self.took.as_secs_f64().max(0.001),
-            self.paint(if self.broken() == 0 { "1;32" } else { "1;31" }, &broken),
+            self.tally(self.outcomes()),
             at(50),
             at(99),
         );
@@ -289,7 +349,7 @@ impl Report {
                     "ends": stage.outcomes.iter().map(|outcome| json!({
                         "how": outcome.how.name(),
                         "left": outcome.left,
-                        "whole": outcome.whole,
+                        "found": outcome.found.name(),
                         "why": outcome.why,
                         "after": outcome.after,
                         "forked_ms": outcome.forked.as_secs_f64() * 1e3,
@@ -305,7 +365,7 @@ impl Report {
             "said": self.said,
             "took_s": self.took.as_secs_f64(),
             "ends": self.outcomes().count(),
-            "broken": self.broken(),
+            "wrong": self.wrong(),
             "stages": stages,
         }))?)
     }
