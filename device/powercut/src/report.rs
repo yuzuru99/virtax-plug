@@ -159,6 +159,14 @@ impl Stage {
     }
 }
 
+/// So many of a thing, in words.
+fn some(count: usize, thing: &str) -> String {
+    match count {
+        1 => format!("1 {thing}"),
+        _ => format!("{count} {thing}s"),
+    }
+}
+
 pub struct Report {
     scenario: String,
     env: Vec<String>,
@@ -223,9 +231,9 @@ impl Report {
         };
         let bytes: u64 = stage.writes.iter().map(|(_, size)| size).sum();
         println!(
-            "{}  {} writes not certain ({} KiB), the machine held for {:.1} ms",
+            "{}  {} not certain ({} KiB), the machine held for {:.1} ms",
             self.paint("1", &what),
-            stage.writes.len(),
+            some(stage.writes.len(), "write"),
             bytes / 1024,
             stage.held.as_secs_f64() * 1e3
         );
@@ -242,8 +250,8 @@ impl Report {
                 println!("  {row}");
             }
             println!(
-                "  {} power cuts ({}), {}",
-                cuts.len(),
+                "  {} ({}), {}",
+                some(cuts.len(), "power cut"),
                 how.name(),
                 self.tally(cuts.iter().copied())
             );

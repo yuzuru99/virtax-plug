@@ -55,6 +55,10 @@ struct Arguments {
     /// What is decided at random is the same for the same seed.
     #[arg(long, default_value_t = 1)]
     seed: u64,
+    /// The worker this runs on, in a cluster of several: its machines are put
+    /// there, where their disks can be spoken to.
+    #[arg(long)]
+    on: Option<String>,
     /// Moves one machine this many times between two workers instead, the
     /// first of them this one.
     #[arg(long, value_name = "TIMES", requires = "between")]
@@ -179,7 +183,9 @@ async fn settle(
 #[tokio::main]
 async fn main() -> anyhow::Result<std::process::ExitCode> {
     let arguments = Arguments::parse();
-    let lab = Lab::new(Client::from_env().await?, 1, 256);
+    let here = arguments.between.as_ref().and_then(|workers| workers.first());
+    let on = here.or(arguments.on.as_ref()).cloned();
+    let lab = Lab::new(Client::from_env().await?, 1, 256, on);
     let done = tokio::select! {
         done = run(&arguments, &lab) => done,
         _ = tokio::signal::ctrl_c() => Err(anyhow::anyhow!("stopped before it was done")),
@@ -196,10 +202,9 @@ async fn main() -> anyhow::Result<std::process::ExitCode> {
 async fn ready(
     arguments: &Arguments,
     lab: &Lab,
-    on: Option<&str>,
 ) -> anyhow::Result<(Guest, [u64; 3], String)> {
     let base: DiskId = arguments.base.as_str().into();
-    let guest = lab.boot_on(&base, "ledger", on).await?;
+    let guest = lab.boot(&base, "ledger").await?;
     guest
         .run(
             &format!("cat > /root/ledger.py <<'PY'\n{SCRIPT}\nPY\nsync"),
@@ -226,7 +231,7 @@ async fn first(
     arguments: &Arguments,
     lab: &Lab,
 ) -> anyhow::Result<(Line, UnboundedReceiver<Told>, [u64; 3])> {
-    let (guest, before, command) = ready(arguments, lab, None).await?;
+    let (guest, before, command) = ready(arguments, lab).await?;
     let (tell, told) = unbounded_channel();
     guest.start(WORK, &command, tell).await?;
     let line = Line {
@@ -253,7 +258,7 @@ async fn moved(
     here: &str,
     there: &str,
 ) -> anyhow::Result<usize> {
-    let (guest, before, command) = ready(arguments, lab, Some(here)).await?;
+    let (guest, before, command) = ready(arguments, lab).await?;
     // A call into a machine breaks when it moves: what the account comes to
     // is read from a file.
     const SAID: &str = "/root/ledger.out";

@@ -62,6 +62,10 @@ struct Arguments {
     /// Where all of it is written, as JSON.
     #[arg(long)]
     json: Option<PathBuf>,
+    /// The worker this runs on, in a cluster of several: its machines are put
+    /// there, where their disks can be spoken to.
+    #[arg(long)]
+    on: Option<String>,
     #[arg(long, default_value_t = 1)]
     cpus: u32,
     /// The machines' memory, in MiB.
@@ -248,7 +252,12 @@ async fn next(
 #[tokio::main]
 async fn main() -> anyhow::Result<std::process::ExitCode> {
     let arguments = Arguments::parse();
-    let lab = Lab::new(Client::from_env().await?, arguments.cpus, arguments.memory);
+    let lab = Lab::new(
+        Client::from_env().await?,
+        arguments.cpus,
+        arguments.memory,
+        arguments.on.clone(),
+    );
     let done = tokio::select! {
         done = explore(&arguments, &lab) => done,
         _ = stopped() => Err(anyhow::anyhow!("stopped before it was done")),
