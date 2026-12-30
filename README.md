@@ -1,12 +1,12 @@
 # Plug
 
-**Devices for [Virtax](README.virtax.md) machines that you write as an ordinary program, and that fork with their machine in the middle of a request.**
+**Git says your commit is saved. Then the power goes out.**
 
 [![A snowy village of 64 houses, 31 of them broken: 64 forks of one machine, each after its own power cut](device/video.jpg)](https://youtu.be/fmyaAXSoJ8w)
 
-[Watch it in 98 seconds](https://youtu.be/fmyaAXSoJ8w): one house is one machine, one lit window is one write that reached the disk. The terminal in it is the real tool, recorded on our servers.
+<p align="center"><a href="https://youtu.be/fmyaAXSoJ8w">Watch it in 98 seconds</a>. One house is one machine, one lit window is one write that reached the disk.<br>The terminal in it is the real tool, recorded on our servers.</p>
 
-Virtax captures a running machine and starts any number of forks from it. That works because everything in the machine is Virtax's own: a disk and a network card, whose requests are finished before the capture is. Plug adds a third kind of device: a program of yours on the worker. The machine sees a virtio device and drives it with the driver its kernel already has. When the machine is captured, the program is not asked to finish anything. A request it took and has not answered goes into the point as it is, and every fork gets a program of its own that answers the same request, each in its own way.
+[Virtax](README.virtax.md) can freeze a running machine and start as many copies of it as you like. **Plug lets you do that in the middle of a disk request.** You write the disk, or another device, as an ordinary program, and it forks along with its machine. The request it was working on comes along too, and every copy can end it in its own way.
 
 ```
                          ┌─ fork 1 ── flush done ──────────► the program goes on
@@ -15,20 +15,87 @@ machine ── flush ──●─────┼─ fork 2 ── flush failed �
           in the middle  └─ fork 4 ── power gone, 110100 ──► is what it promised there?
 ```
 
-The first thing built on it is `powercut`: **one fsync, every power failure.** It stops a real program at each flush, forks the machine there, and ends that one flush in every way a power cut can end it, some 400 a minute.
+So we asked real programs a rude question: *you said it was saved, but what if the power had gone right then?* And we asked it for every way that moment can end.
 
-| Program, as it comes | What was found |
+## What we found
+
+| Program | After a power cut |
 |---|---|
-| A journal that is wrong on purpose | damaged in 31 of the 64 ways its flush can end; with one more fsync, in none |
-| **SQLite** (its defaults) | it says a transaction is committed, and after a power cut it can be gone. With `synchronous=EXTRA`, never |
-| **git** (its defaults) | seconds after `git commit`, a power cut can leave `fatal: bad object HEAD` |
-| **LevelDB**, **LMDB**, **Redis** with their logs flushed | nothing: they keep every promise, also when a flush fails |
+| **git**, with its defaults | Seconds after `git commit`, the repository can be broken: `fatal: bad object HEAD` |
+| **SQLite**, with its defaults | It says a transaction is committed, and the transaction can be gone. With `synchronous=EXTRA`, never |
+| **LevelDB**, **LMDB**, **Redis**, with their logs flushed | Nothing lost. They keep every promise, also when a flush fails |
+| A journal we broke on purpose | Damaged in 31 of the 64 ways its flush can end. With one more fsync, in none |
 
-What it found in the two is known. SQLite's documentation [offers `EXTRA`](https://www.sqlite.org/pragma.html#pragma_synchronous) for a commit that is closely followed by a power loss, and git's mailing list has talked of its empty objects for years. Nobody told `powercut`: it ran `git commit`, and cut the power.
+The first two are known. SQLite's documentation [offers `EXTRA`](https://www.sqlite.org/pragma.html#pragma_synchronous) for exactly this, and git's mailing list has talked of its empty objects for years. But nobody told our tool. It ran `git commit` and cut the power.
 
-## A device
+**Read on:** [one flush, 64 endings](#one-flush-64-endings) · [write a device](#write-a-device) · [it even moves](#it-even-moves) · [does it hold?](#does-it-hold) · [under the hood](#under-the-hood) · [what is new](#what-is-new) · [run it](#run-it) · [limits](#what-it-does-not-do)
 
-This is all of a device, and it forks, hibernates and moves with its machine:
+## One flush, 64 endings
+
+A disk says "got it" as soon as a write is in its cache. The write is safe only once a *flush* made after it is answered. If the power goes in between, any of those writes may be there and any may be missing, in any combination. Six writes make 64 combinations. A program that says "saved" has to be right in all of them.
+
+`powercut` tries all of them:
+
+![One house becomes 64, the power goes out, and 31 come back broken](device/images/fork.webp)
+
+1. **Freeze.** It runs a real program and stops the machine in the middle of a flush.
+2. **Fork.** It starts one copy for each way the power can leave the disk. When there are too many, it takes the telling ones and a sample.
+3. **Cut the power** in every copy, start it again, and look: is the data whole, and is everything there that the program said was done?
+4. **Or let the flush fail.** With `--live`, two more copies keep their power and are told *no* instead. The program in them is still alive. It does what it does then, and only afterwards does its power go.
+
+That goes at some 400 power cuts a minute. This is the village from the video, as the tool prints it:
+
+```console
+$ powercut --base DISK scenarios/journal --env HOW=wrong --how carry
+flush 1  6 writes not certain (24 KiB), the machine held for 6.5 ms
+  ································###############################·
+  64 power cuts (carry), 31 broken
+       1 x  committed with 0 of 5 records   (such as 0b100000)
+       5 x  committed with 1 of 5 records   (such as 0b100001)
+      10 x  committed with 2 of 5 records   (such as 0b100011)
+      10 x  committed with 3 of 5 records   (such as 0b100111)
+       5 x  committed with 4 of 5 records   (such as 0b101111)
+```
+
+The journal writes five records and a mark that says they are all there, then flushes once. The mark can land without the records in exactly 31 ways, and 31 were found.
+
+Step 4 is what a recording of the disk's writes cannot do. Tools that replay one can build the disks a crash leaves, but the program in them is dead. Here it is alive in every copy, with its memory, its open files and its flush.
+
+<details>
+<summary><b>Every scenario we ran, in numbers</b></summary>
+
+<br>
+
+On ext4 and Debian 13, with at most 64 power cuts at one flush. *Lost* is a disk that is sound, without something the program had said was done.
+
+| Scenario | Flushes | Power cuts | Damaged | Lost | Failed flushes | Damaged or lost after |
+|---|---:|---:|---:|---:|---:|---:|
+| journal, one fsync | 1 | 65 | **31** | 0 | | |
+| journal, two | 2 | 35 | 0 | 0 | | |
+| a file saved: written over | 3 | 90 | 0 | **73** | | |
+| … written beside it and renamed | 3 | 138 | 0 | **73** | | |
+| … with an fsync before the rename | 5 | 77 | 0 | **69** | | |
+| … and one of the directory after | 5 | 78 | 0 | 0 | | |
+| SQLite, `DELETE` and `FULL`: its defaults | 8 | 21 | 0 | **6** | 16 | **7** |
+| SQLite, `DELETE` and `EXTRA` | 13 | 33 | 0 | 0 | 26 | 0 |
+| SQLite, `WAL` and `FULL` | 12 | 31 | 0 | 0 | 24 | 0 |
+| SQLite, `WAL` and `NORMAL` | 10 | 29 | 0 | 0 | 20 | **6** |
+| git, its defaults, and 8 s after | 3 | 114 | **17** | **97** | 6 | **6** |
+| git, `core.fsync=all`, and 8 s after | 15 | 109 | 0 | **67** | 30 | **3** |
+| LevelDB, `sync` | 15 | 45 | 0 | 0 | 30 | 0 |
+| LevelDB, without, and 8 s after | 11 | 93 | 0 | **71** | | |
+| LMDB, its defaults | 9 | 29 | 0 | 0 | 18 | 0 |
+| Redis, `appendfsync always` | 6 | 19 | 0 | 0 | 12 | 0 |
+
+How often a loss is found says how many of the moments we looked at were bad ones, not how likely it is.
+
+A program that waits for its flushes comes out clean, whatever the disk does, so `powercut` raises no false alarm. It can look at a disk in two ways: by starting the copy again (`--how reboot`), or by putting its disk in a machine that is up already (`--how carry`). We ran both against each other (`--how both`) on 154 disks, and all 154 came out the same, to the word.
+
+</details>
+
+## Write a device
+
+This is a whole device. It forks, hibernates and moves with its machine:
 
 ```rust
 use virtax_device::{Device, Machine, Ticket};
@@ -62,11 +129,40 @@ fn main() -> anyhow::Result<()> {
 }
 ```
 
-A `Ticket` is a request that is not answered. It is a number, so a device can keep it as long as it likes and put it in its state, and it names the same request in every fork. A device's clock (`machine.now()`) stops while its machine is held or stored: a request that has two seconds left when the machine hibernates has two seconds left when it wakes.
+The trick is the `Ticket`. It is a request that has no answer yet, and it is just a number. A device can keep it as long as it likes and save it with its state, and it names the same request in every fork.
 
-A capture does not wait for a request. With one under way that takes ten seconds, a machine was held for 3.1 ms at the median and 7.0 ms at worst, over 25 captures.
+![Three copies of a machine and its program, caught halfway through one request: it failed in one, was answered in one, and the power is gone in one](device/images/request.jpg)
 
-Neither does a move. This write takes eight seconds. It began on one server and was answered on another:
+A device's clock (`machine.now()`) stops while its machine is held or stored. A request with two seconds left when the machine hibernates has two seconds left when it wakes.
+
+Tell a worker about your program with a small file, `/etc/virtax/devices/fickle.toml`:
+
+```toml
+device = "block"
+command = ["/usr/lib/virtax/devices/fickle", "--fd", "{fd}", "--machine", "{machine}", "--device", "{device}"]
+```
+
+Then give it to a new machine, or to one that is running:
+
+```sh
+vx machine create DISK --device odd=fickle
+vx machine plug MACHINE served odd fickle
+```
+
+**It also takes programs nobody wrote for it.** The session between the two is vhost-user, so programs that speak it work as they are. Virtax has no shared directories. With [virtiofsd](https://gitlab.com/virtio-fs/virtiofsd) as it is published (1.15.0) and this file, it has:
+
+```toml
+device = "fs"
+command = ["/usr/local/bin/virtiofsd", "--socket-path={socket}", "--shared-dir", "/srv/shared", "--tag", "shared", "--sandbox", "none"]
+```
+
+We forked a machine while it was appending to a file there, and both copies went on appending to the file they had open. We hibernated it, and after it woke it wrote on where it had been.
+
+## It even moves
+
+![A machine and its disk on their way from one server to the other, with a request halfway between them](device/images/move.jpg)
+
+This write takes eight seconds. It began on one server and was answered on another:
 
 ```console
 $ fickle tell writer odd delay 8000
@@ -79,114 +175,39 @@ The machine writer is on worker-1.
 4096 bytes (4.1 kB, 4.0 KiB) copied, 8.00726 s, 0.5 kB/s
 ```
 
-A worker lists the programs it has, one file each. `/etc/virtax/devices/fickle.toml`:
+## Does it hold?
 
-```toml
-device = "block"
-command = ["/usr/lib/virtax/devices/fickle", "--fd", "{fd}", "--machine", "{machine}", "--device", "{device}"]
-```
+A request that was lost would never end. One answered twice, or in the wrong machine, would show in the counts, in what was read back, or in the driver's own words in the kernel's log. `ledger` looks for all of it: it keeps 32 requests under way that end out of order, and captures, forks or moves the machine meanwhile.
 
-and a machine is made with one, or given one while it runs:
-
-```sh
-vx machine create DISK --device odd=fickle
-vx machine plug MACHINE served odd fickle
-```
-
-## A device nobody wrote for this
-
-The session between the monitor and a program is vhost-user, so the program does not have to be written for Plug. Virtax has no shared directories. With [virtiofsd](https://gitlab.com/virtio-fs/virtiofsd) as it is published (1.15.0), and this file, it has:
-
-```toml
-device = "fs"
-command = ["/usr/local/bin/virtiofsd", "--socket-path={socket}", "--shared-dir", "/srv/shared", "--tag", "shared", "--sandbox", "none"]
-```
-
-A machine that was appending to a file there was captured and forked, and both went on appending to the file they had open. It was hibernated, its virtiofsd ended with it, and after it woke it wrote on where it had been.
-
-## powercut
-
-A disk answers a write once it has it in its cache. It is on the medium for certain only when a flush made after it is answered. When the power goes between the two, any of those writes may be there and any may be missing, in any combination. A program that says "saved" has to be right in all of them.
-
-`powercut` asks it about all of them. Its disk is [`fickle`](device/programs/src/bin/fickle.rs), a device program: a disk with a cache that forgets, told how each request ends.
-
-1. A machine is set up, and the program under test is started in it. Every flush is held where it is.
-2. At a flush the machine is captured, with the flush under way and *n* writes that are not certain. The machine itself then goes on, to its next flush.
-3. From that one point a fork is started for each way the power can leave the disk: all 2ⁿ of them, or the telling ones and a sample when there are too many. In each the power goes. Then the fork starts again (`--how reboot`), or its disk is put in a machine that is up already (`--how carry`), and a script looks whether the data is whole and whether everything the program had said was done is there.
-4. With `--live`, two more forks do not lose their power: their flush *fails*. They go on running, the program is told no, does what it does then, and only afterwards does its power go.
-
-```console
-$ powercut --base DISK scenarios/journal --env HOW=wrong --how carry
-flush 1  6 writes not certain (24 KiB), the machine held for 6.5 ms
-  ································###############################·
-  64 power cuts (carry), 31 broken
-       1 x  committed with 0 of 5 records   (such as 0b100000)
-       5 x  committed with 1 of 5 records   (such as 0b100001)
-      10 x  committed with 2 of 5 records   (such as 0b100011)
-      10 x  committed with 3 of 5 records   (such as 0b100111)
-       5 x  committed with 4 of 5 records   (such as 0b101111)
-```
-
-That journal writes five records and a mark, then flushes once. The mark can land without the records in exactly 31 ways, and 31 were found.
-
-Every scenario, on ext4 and Debian 13, with at most 64 power cuts at one flush. *Lost* is a disk that is sound, without something the program had said was done.
-
-| Scenario | Flushes | Power cuts | Damaged | Lost | Failed flushes | Damaged or lost after |
-|---|---:|---:|---:|---:|---:|---:|
-| journal, one fsync | 1 | 65 | **31** | 0 | | |
-| journal, two | 2 | 35 | 0 | 0 | | |
-| a file saved: written over | 3 | 90 | 0 | **73** | | |
-| … written beside it and renamed | 3 | 138 | 0 | **73** | | |
-| … with an fsync before the rename | 5 | 77 | 0 | **69** | | |
-| … and one of the directory after | 5 | 78 | 0 | 0 | | |
-| SQLite, `DELETE` and `FULL`: its defaults | 8 | 21 | 0 | **6** | 16 | **7** |
-| SQLite, `DELETE` and `EXTRA` | 13 | 33 | 0 | 0 | 26 | 0 |
-| SQLite, `WAL` and `FULL` | 12 | 31 | 0 | 0 | 24 | 0 |
-| SQLite, `WAL` and `NORMAL` | 10 | 29 | 0 | 0 | 20 | **6** |
-| git, its defaults, and 8 s after | 3 | 114 | **17** | **97** | 6 | **6** |
-| git, `core.fsync=all`, and 8 s after | 15 | 109 | 0 | **67** | 30 | **3** |
-| LevelDB, `sync` | 15 | 45 | 0 | 0 | 30 | 0 |
-| LevelDB, without, and 8 s after | 11 | 93 | 0 | **71** | | |
-| LMDB, its defaults | 9 | 29 | 0 | 0 | 18 | 0 |
-| Redis, `appendfsync always` | 6 | 19 | 0 | 0 | 12 | 0 |
-
-A program that waits for its flushes comes out clean, whatever the disk does. That is as much a test of `powercut` as of them: it raises no false alarm. How often a loss is found says how many of the moments looked at were bad ones, not how likely it is.
-
-Point 4 is what a recording of the disk's writes cannot do. Tools that replay one can build the disks a crash leaves, but the program in them is dead. Here it is alive in every branch, with its memory, its open files and its flush.
-
-Both ways of looking are run against each other with `--how both`: 154 disks were looked at in both ways, and all 154 came out the same, to the word.
-
-## Every request is answered once
-
-`ledger` is the test of the claim under all of this. A machine keeps 32 requests under way on a disk that answers each after a time of its own, so that they end out of order. It is captured at random moments and forked, and so are its forks, four deep. Every machine keeps account of what it wrote and what it read back, and every disk of what it was asked:
+| What we did | Result |
+|---|---|
+| **5,738,399 requests** over 108 machines, forked four deep | 0 wrong |
+| **900,000 requests** over 100 live moves between two servers | 0 wrong |
+| Captured a machine 25 times with a ten-second request under way | it was held for 3.1 ms at the median, 7.0 ms at worst |
+| Looked at 154 disks in two different ways | 154 came out the same |
+| Ran Virtax's own tests with the change | some 4,400 pass, one was not run ([more](#tests)) |
 
 ```console
 $ ledger --base DISK --forks 60 --seed 7
 108 machines of 48 families, up to 4 forks deep, in 213.8 s
 5738399 requests were made and answered; 1859 of them were under way in a capture, 32 at most in one
 0 wrong
-```
 
-The same machine was then moved between two servers while it ran, a hundred times:
-
-```console
 $ ledger --base DISK --moves 100 --between worker-0 worker-1 --requests 900000
 100 moves between worker-0 and worker-1 in 116.8 s, with 31 requests under way at one
 900000 requests were made and answered
 0 wrong
 ```
 
-A request that was lost would never end. One answered twice, or in the wrong machine, would show in the counts, in what was read back, or in the driver's own words in the kernel's log.
+## Under the hood
 
-## How it works
+**In the monitor.** [`served.rs`](worker/vmm/src/vm/virtio/served.rs) is a front end for any vhost-user device. It starts the program, checks what it says of itself, and shows it on the machine's PCI bus. At a capture it stops the program's queues and asks for its state through vhost-user's `DEVICE_STATE`. The state and the queues' places go into the machine's saved state, next to those of Virtax's own devices. In a fork, a new program is given the state before any queue starts. No answer of a program is waited for longer than five seconds, so one that hangs does not hold its machine.
 
-**In the monitor.** [`served.rs`](worker/vmm/src/vm/virtio/served.rs) is a front end for any vhost-user device: it starts the program, checks what it says of itself, and shows it on the machine's PCI bus. At a capture it stops the program's queues and asks for its state through vhost-user's `DEVICE_STATE`. The state and the queues' places go into the machine's saved state, next to those of Virtax's own devices. In a fork, a new program is given the state before any queue starts. No answer of a program is waited for longer than five seconds, so one that hangs does not hold its machine.
+**In the program.** [`virtax-device`](device/src/lib.rs) does not drain a queue when it is stopped. The requests it took and did not answer are tickets in its state, by their place in the queue. A driver leaves what it gave the device alone until it is answered, so the same ticket opens the same request in any copy of that memory.
 
-**In the program.** [`virtax-device`](device/src/lib.rs) is the other side. It does not drain a queue when it is stopped. The requests it took and did not answer are tickets in its state, by their place in the queue, and a driver leaves what it gave the device alone until it is answered. So the same ticket opens the same request in any copy of that memory.
+**In the cluster.** A worker reports which programs it has. The cluster places a machine, starts it from a point, wakes it or moves it only where they are, and when no worker has one, the refusal says which. This waits for all of the cluster's nodes to know it: rules 15.
 
-**In the cluster.** A machine names its programs, so a worker reports which it has, and the cluster places a machine, starts it from a point, wakes it or moves it only where they are. When no worker has one, the refusal says which. As every change of what the cluster keeps, this waits for all of its nodes to know it: rules 15.
-
-**When a program ends** under a running machine, the monitor and the machine go on. The device says that it needs a reset, as virtio has it, the worker says so of the machine, and a new program is there for the next driver that starts it: Linux's own does at the machine's next start.
+**When a program ends** under a running machine, the monitor and the machine go on. The device says that it needs a reset, and a new program is there for the next driver that starts it. Linux's own does at the machine's next start.
 
 **When a machine restarts itself**, its program stays: a reboot does not take a disk out. That is how a power cut and the start after it can be one test.
 
@@ -201,7 +222,7 @@ A request that was lost would never end. One answered twice, or in the wrong mac
 
 ## What is new
 
-Everything in the table above is new here, on top of Virtax 0.1.26: about 2,200 lines in the platform, 4,400 in `device/`, and 1,000 of tests. Virtax had two kinds of device, block and net, both its own.
+Everything in the table above, on top of Virtax 0.1.26: about 2,200 lines in the platform, 4,400 in `device/`, and 1,000 of tests. Virtax had two kinds of device, block and net, both its own, and finishes their requests before a capture is done.
 
 What others do, as far as we could find:
 
@@ -233,7 +254,11 @@ sudo -E ledger --base DISK
 
 In a cluster of several workers, `--on NAME` says which one this is: the tools speak to the disks' programs, which are on their machine's worker.
 
-A scenario is three scripts: `setup.sh` makes the disk, `work.sh` is the program under test, and `check.sh` ends with 1 when what it finds is damaged and with 2 when it is sound but something `work.sh` had said was done (it is in `$SAID`) is not there.
+**Test your own program.** A scenario is three scripts:
+
+- `setup.sh` makes the disk.
+- `work.sh` is the program under test.
+- `check.sh` looks at what is left. It ends with 1 when the data is damaged, and with 2 when it is sound but something `work.sh` had said was done (it is in `$SAID`) is not there.
 
 ## Tests
 
