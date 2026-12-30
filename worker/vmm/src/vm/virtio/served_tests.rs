@@ -7,7 +7,7 @@ use std::time::{Duration, Instant};
 
 use virtax_device::{Device, Machine, Ticket};
 use virtio_queue::{Queue, QueueT};
-use vm_memory::{Bytes, FileOffset, GuestAddress, GuestMemoryBackend, GuestMemoryMmap};
+use vm_memory::{Bytes, FileOffset, GuestAddress, GuestMemoryMmap};
 use vmm_sys_util::eventfd::EventFd;
 
 use super::super::{
@@ -487,7 +487,7 @@ fn a_program_stays_while_its_machine_restarts_and_goes_with_it() {
     guest.ask(0);
     guest.wait(1);
     let process = guest.answer(0).2;
-    before.end();
+    let _ = before.end();
 
     let mut guest = Guest::new();
     let mut after = Served::new(server.clone(), "mch_test", leaving.clone()).unwrap();
@@ -499,7 +499,7 @@ fn a_program_stays_while_its_machine_restarts_and_goes_with_it() {
     assert_eq!(answered, 0, "and its device was reset");
 
     leaving.gone();
-    after.end();
+    let _ = after.end();
     assert!(
         server.stays.take().is_none(),
         "nothing waits for a machine that is gone"

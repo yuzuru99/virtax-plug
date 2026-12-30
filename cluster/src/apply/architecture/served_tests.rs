@@ -153,7 +153,6 @@ fn a_running_machine_is_given_a_served_device_only_where_its_program_is() {
             change(Change::PlugDevice(proto::PlugDevice {
                 machine: String::from("m-1"),
                 device: Some(served("disk", by)),
-                ..Default::default()
             })),
         )
     };

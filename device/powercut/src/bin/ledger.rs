@@ -183,7 +183,10 @@ async fn settle(
 #[tokio::main]
 async fn main() -> anyhow::Result<std::process::ExitCode> {
     let arguments = Arguments::parse();
-    let here = arguments.between.as_ref().and_then(|workers| workers.first());
+    let here = arguments
+        .between
+        .as_ref()
+        .and_then(|workers| workers.first());
     let on = here.or(arguments.on.as_ref()).cloned();
     let lab = Lab::new(Client::from_env().await?, 1, 256, on);
     let done = tokio::select! {
@@ -199,10 +202,7 @@ async fn main() -> anyhow::Result<std::process::ExitCode> {
 
 /// A machine that has the script and a disk that takes its time, and the
 /// disk's counts so far.
-async fn ready(
-    arguments: &Arguments,
-    lab: &Lab,
-) -> anyhow::Result<(Guest, [u64; 3], String)> {
+async fn ready(arguments: &Arguments, lab: &Lab) -> anyhow::Result<(Guest, [u64; 3], String)> {
     let base: DiskId = arguments.base.as_str().into();
     let guest = lab.boot(&base, "ledger").await?;
     guest

@@ -150,7 +150,7 @@ impl Lab {
         let mut machine = self
             .client
             .machines()
-            .create_oci(&boot.id, self.size.clone())
+            .create_oci(&boot.id, self.size)
             .name(name)
             .command(["sleep"])
             .args(["infinity"])

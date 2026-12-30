@@ -197,7 +197,7 @@ A request that was lost would never end. One answered twice, or in the wrong mac
 
 ## What is new
 
-Everything in the table above is new here, on top of Virtax 0.1.26: about 2,200 lines in the platform, 4,200 in `device/`, and 1,000 of tests. Virtax had two kinds of device, block and net, both its own.
+Everything in the table above is new here, on top of Virtax 0.1.26: about 2,200 lines in the platform, 4,400 in `device/`, and 1,000 of tests. Virtax had two kinds of device, block and net, both its own.
 
 What others do, as far as we could find:
 
@@ -247,6 +247,7 @@ Virtax's own suite passes with the change: 291 tests of the monitor and 104 that
 - A program's state is at most 32 MiB, and it is copied while the machine is held: about 3.5 ms for each MiB (105 ms for 28 MiB).
 - A program not made with `virtax-device` finishes what it took before it gives its state, as vhost-user says it must. It forks, but not in the middle of a request.
 - At a move the machine stands still for as long as it takes to send that state too: 17 to 23 ms with a device that has little to say, as without one, and about 290 ms with 16 MiB.
+- The Rust SDK, `vx` and the API know such devices. The Python and TypeScript SDKs do not yet.
 - x86-64 only so far. Nothing in it is of one architecture, but it ran on no other.
 
 ## License

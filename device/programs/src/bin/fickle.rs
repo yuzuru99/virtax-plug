@@ -710,7 +710,10 @@ fn main() -> anyhow::Result<()> {
     if let [tell, machine, device, line @ ..] = words.as_slice()
         && tell == "tell"
     {
-        println!("{}", virtax_devices::tell(&socket("fickle", machine, device), &line.join(" "))?);
+        println!(
+            "{}",
+            virtax_devices::tell(&socket("fickle", machine, device), &line.join(" "))?
+        );
         return Ok(());
     }
     let machine = argument("--machine").context("--machine names the machine")?;
