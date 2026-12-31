@@ -633,7 +633,7 @@ const RULES_PATIENCE: Duration = Duration::from_secs(15);
 /// version call; an error when it cannot be asked. Any control node will
 /// do: the rules are never lowered, so a node behind the others answers
 /// older rules, never newer ones.
-pub async fn rules_of(node: &ControlNode, api_key: &str) -> Result<u32> {
+pub async fn agreed_rules(node: &ControlNode, api_key: &str) -> Result<u32> {
     let tunnel = Tunnel::open(&node.ssh, &node.at, virtax_control_api::PORT).await?;
     let asked = async {
         let mut client = cluster_client_on_port(tunnel.local_port()).await?;

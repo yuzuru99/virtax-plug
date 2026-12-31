@@ -1,6 +1,6 @@
 //! The programs of this host that serve a device of a machine: each one a
-//! file of its directory, `NAME.toml`, which says what the device is and how
-//! the program is run. A machine names a program; the cluster places it, and
+//! file, `NAME.toml`, which says what the device is and how the program is
+//! run, in the directory of the host's own or in that of the release's. A machine names a program; the cluster places it, and
 //! moves it, only where the worker has the program.
 
 use std::collections::BTreeMap;
@@ -11,8 +11,13 @@ use anyhow::Context;
 use serde::Deserialize;
 use virtax_vmm as vmm;
 
-/// Where a host's device programs are listed, unless the worker is told.
+/// Where a host's own device programs are listed, unless the worker is told.
 pub const PLACE: &str = "/etc/virtax/devices";
+
+/// Where those a release brings are listed, beside what else it brings for
+/// machines: the installer lays a release's files there whole. A host's own
+/// program of the same name goes before one of these.
+pub const BROUGHT: &str = "/usr/share/virtax/guest/devices";
 
 /// A virtio device by its number in the specification, or by the name it is
 /// known by.
@@ -75,20 +80,26 @@ struct Listed {
     stateless: bool,
 }
 
-/// The directory of a host's device programs. It is read each time it is
-/// asked, so that a program put there is had without the worker being
-/// started again.
+/// The directories of a host's device programs, the first to be asked first.
+/// They are read each time they are asked, so that a program put there is had
+/// without the worker being started again.
 #[derive(Debug, Clone)]
 pub struct Programs {
-    place: PathBuf,
+    places: Vec<PathBuf>,
     /// The files last found wrong and why, so that each is said once.
     said: Arc<Mutex<BTreeMap<PathBuf, String>>>,
 }
 
 impl From<PathBuf> for Programs {
     fn from(place: PathBuf) -> Self {
+        Self::from(vec![place])
+    }
+}
+
+impl From<Vec<PathBuf>> for Programs {
+    fn from(places: Vec<PathBuf>) -> Self {
         Self {
-            place,
+            places,
             said: Arc::default(),
         }
     }
@@ -96,15 +107,17 @@ impl From<PathBuf> for Programs {
 
 impl Default for Programs {
     fn default() -> Self {
-        Self::from(PathBuf::from(PLACE))
+        Self::from(vec![PathBuf::from(PLACE), PathBuf::from(BROUGHT)])
     }
 }
 
 impl Programs {
     fn listed(&self) -> BTreeMap<String, (u16, Listed)> {
-        let Ok(files) = std::fs::read_dir(&self.place) else {
-            return BTreeMap::new();
-        };
+        let files = self
+            .places
+            .iter()
+            .filter_map(|place| std::fs::read_dir(place).ok())
+            .flatten();
         let mut wrong = BTreeMap::new();
         let mut listed = BTreeMap::new();
         for path in files.filter_map(|file| file.ok().map(|file| file.path())) {
@@ -113,7 +126,7 @@ impl Programs {
             };
             match read(&path) {
                 Ok(program) => {
-                    listed.insert(name, program);
+                    listed.entry(name).or_insert(program);
                 }
                 Err(error) => {
                     wrong.insert(path, format!("{error:#}"));
@@ -139,9 +152,14 @@ impl Programs {
     /// What a vmm runs for the machine's device `served`, served by `by`.
     pub fn server(&self, served: &str, by: &str) -> anyhow::Result<vmm::Server> {
         let (device, program) = self.listed().remove(by).with_context(|| {
+            let places: Vec<String> = self
+                .places
+                .iter()
+                .map(|place| place.display().to_string())
+                .collect();
             format!(
-                "this worker has no device program {by}: {} has no {by}.toml it can read",
-                self.place.display()
+                "this worker has no device program {by}: there is no {by}.toml it can read in {}",
+                places.join(" or ")
             )
         })?;
         Ok(vmm::Server {
@@ -234,6 +252,23 @@ mod tests {
                 .to_string()
                 .contains("no device program odd")
         );
+    }
+
+    #[test]
+    fn a_hosts_own_program_goes_before_the_releases_of_the_same_name() {
+        let listing = |number: u16| format!("device = {number}\ncommand = [\"/a\", \"{{fd}}\"]\n");
+        let place = tempfile::tempdir().unwrap();
+        let [own, brought] = ["own", "brought"].map(|name| place.path().join(name));
+        let programs = Programs::from(vec![own.clone(), brought.clone()]);
+        std::fs::create_dir(&brought).unwrap();
+        std::fs::write(brought.join("odd.toml"), listing(2)).unwrap();
+        std::fs::write(brought.join("even.toml"), listing(2)).unwrap();
+        assert_eq!(programs.names(), ["even", "odd"], "it has none of its own");
+        std::fs::create_dir(&own).unwrap();
+        std::fs::write(own.join("odd.toml"), listing(16)).unwrap();
+        assert_eq!(programs.names(), ["even", "odd"]);
+        assert_eq!(programs.server("disk", "odd").unwrap().device, 16);
+        assert_eq!(programs.server("disk", "even").unwrap().device, 2);
     }
 
     #[test]

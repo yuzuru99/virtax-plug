@@ -28,6 +28,8 @@ const SCRIPT: &str = include_str!("../../scenarios/ledger.py");
 /// How long a machine is given to end its account: one that takes longer has
 /// a request that is not answered.
 const PATIENCE: Duration = Duration::from_secs(300);
+/// How long its first request is waited for.
+const BEGUN: Duration = Duration::from_secs(30);
 
 #[derive(Parser)]
 #[command(name = "ledger", about = "Every request is answered once", version)]
@@ -234,6 +236,12 @@ async fn first(
     let (guest, before, command) = ready(arguments, lab).await?;
     let (tell, told) = unbounded_channel();
     guest.start(WORK, &command, tell).await?;
+    // Until its first request it is like one that is done: a slow host takes
+    // a while to get there.
+    let since = Instant::now();
+    while counts(&guest).await?[2] == 0 && since.elapsed() < BEGUN {
+        tokio::time::sleep(Duration::from_millis(5)).await;
+    }
     let line = Line {
         guest,
         deep: 0,

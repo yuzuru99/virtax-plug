@@ -186,7 +186,7 @@ struct NodeFlags {
     held: PathBuf,
     #[arg(long, default_value = TAPS)]
     taps: String,
-    /// The directory that lists the programs of this host that serve a device of a machine, /etc/virtax/devices unless given
+    /// The directory that lists the programs of this host that serve a device of a machine: unless given, /etc/virtax/devices, and beside it the one the release brings its own in
     #[arg(long, value_name = "DIRECTORY")]
     devices: Option<PathBuf>,
 }
