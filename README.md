@@ -205,7 +205,7 @@ $ sudo -E ledger --base DISK --moves 100 --between worker-0 worker-1 --requests 
 
 **In the program.** [`virtax-device`](device/src/lib.rs) does not drain a queue when it is stopped. The requests it took and did not answer are tickets in its state, by their place in the queue. A driver leaves what it gave the device alone until it is answered, so the same ticket opens the same request in any copy of that memory. A machine cannot have a device hold more than a queue has places for, nor more than 64 MiB in one request.
 
-**In the cluster.** A worker reports which programs it has. The cluster places a machine, starts it from a point, wakes it or moves it only where they are, and when no worker has one, the refusal says which. This waits for all of the cluster's nodes to know it: rules 15.
+**In the cluster.** A worker reports which programs it has. The cluster places a machine, starts it from a point, wakes it or moves it only where they are, and when no worker has one, the refusal says which. This waits for all of the cluster's nodes to know it. Virtax numbers the rules a cluster keeps its state by, and a release may add one, so Plug counts [beside them](cluster/src/rules/plug.rs), in thousands: a cluster at rules 1015 keeps Virtax's fifteenth and has Plug. That is what lets Plug go on more than one release.
 
 **When a program ends** under a running machine, the monitor and the machine go on. The device says that it needs a reset, and a new program is there for the next driver that starts it. Linux's own does at the machine's next start.
 
@@ -222,7 +222,7 @@ $ sudo -E ledger --base DISK --moves 100 --between worker-0 worker-1 --requests 
 
 ## What is new
 
-Everything in the table above, on top of Virtax 0.1.26: about 2,350 lines in the platform, 4,500 in `device/`, and 1,300 of tests. Virtax had two kinds of device, block and net, both its own, and finishes their requests before a capture is done.
+Everything in the table above, on top of Virtax 0.1.28: about 2,450 lines in the platform, 4,700 in `device/`, and 1,400 of tests. Virtax had two kinds of device, block and net, both its own, and finishes their requests before a capture is done.
 
 What others do, as far as we could find:
 
@@ -232,14 +232,15 @@ What others do, as far as we could find:
 
 ## Run it
 
-You need one Linux server that you can spare, with KVM and a kernel of 6.17 or later, set up as [a Virtax cluster of one](https://docs.virtax.dev/setup/install/one-server) with version **0.1.26**, by this in its `cluster.toml` in place of `"latest"`:
+You need one Linux server that you can spare, with KVM and a kernel of 6.17 or later, set up as [a Virtax cluster of one](https://docs.virtax.dev/setup/install/one-server). Plug goes on Virtax **0.1.26 and later**, and has to be built for the release you have. The main branch is on **0.1.28**. For another, `device/onto` makes the same thing on that release, in a directory beside this one:
 
-```toml
-[release]
-version = "0.1.26"
+```sh
+device/onto 0.1.27                   # in ../virtax-plug-0.1.27: build and install from there
 ```
 
-A newer release does not do: it keeps the cluster's state by other rules, and `device/install` refuses it. Then, on the server, with `VIRTAX_API` and `VIRTAX_API_KEY` set as in the last step of that page, from this repository:
+For 0.1.26 and 0.1.27 it takes a branch of this repository. For one that came later, after `./setup --release` here, it fetches the release from Virtax, makes Plug's change to it, and has the compiler look at the result. If that release changed the very lines Plug changes, it stops and names them. `device/release` says which release a copy is on.
+
+Then, on the server, with `VIRTAX_API` and `VIRTAX_API_KEY` set as in the last step of that page, from the directory that is for your release:
 
 ```sh
 ./setup --release                    # Rust, and the other build tools Virtax needs
@@ -251,7 +252,7 @@ export PATH=/usr/local/bin:$PATH     # this build's vx, before one you installed
 vx node list                         # within a minute, fickle is among the worker's features
 ```
 
-The build takes about 11 minutes on 4 processors and 16 GB. `device/install` replaces the machines' monitors too, so it changes nothing while a machine runs on the server: stop them first. There is no way back to the release with the same state, as the cluster takes up this build's rules at once.
+The build takes about 11 minutes on 4 processors and 16 GB. `device/install` replaces the machines' monitors too, so it changes nothing while a machine runs on the server: stop them first. It also refuses a server whose Virtax is of another release. There is no way back to Virtax without Plug with the same state, as the cluster takes up Plug's rules at once, and Virtax's installer does not go over them: for a newer release, set the server up anew.
 
 ```sh
 # A disk with git, sqlite3 and python3 for the scenarios to boot from: its id is printed.
@@ -279,7 +280,9 @@ sudo -E env "PATH=$PATH" cargo test -p virtax-vmm --lib -- --ignored served::tes
 
 The first has a machine that means harm put on a queue what no driver would. The second is thirteen tests of the monitor's side against a program that runs as a worker's would: a request under way in three forks, a device's clock over a hold, every request answered once over 200 stops, and programs that hang, say too much, or end at the worst moment.
 
-Virtax's own suite passes with the change: 290 tests of the monitor and 109 that need KVM, 1,250 of the cluster's library, and some 2,800 of the worker, storage, control plane, SDK and `vx`. One was not run: it needs `pebble`, which our server had not. The suite was worth having. One of its KVM tests failed beside ours and never alone, and showed that starting a device's program forked the monitor, which takes private memory out of the machine's sight. It is started without a fork now.
+Each of 0.1.26, 0.1.27 and 0.1.28 was installed from nothing on Ubuntu 24.04 with Linux 7.0, Plug put on it, and the village, the SQLite scenario and `ledger` run. The village lost the same 31 of 64 houses each time. On 0.1.28 there were two servers as well: 40 moves with requests under way and none answered wrong, and, before the second one had Plug, a cluster that went on as it was and said which server it was waiting for.
+
+Virtax's own suite passes with the change: 290 tests of the monitor and 115 that need KVM, 1,280 of the cluster's library, and some 2,800 of the worker, storage, control plane, SDK and `vx`. The suite was worth having. One of its KVM tests failed beside ours and never alone, and showed that starting a device's program forked the monitor, which takes private memory out of the machine's sight. It is started without a fork now.
 
 ## What it does not do
 

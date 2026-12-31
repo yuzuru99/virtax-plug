@@ -12,7 +12,7 @@ fail() {
 [ "$(id -u)" = 0 ] || fail "it changes this host's Virtax: run it as root"
 here=$(cd "$(dirname "$0")/.." && pwd)
 built=${CARGO_TARGET_DIR:-$here/target}/release
-release=0.1.26
+release=$(cat "$here/device/release")
 roles="control worker ingress"
 bin=/usr/local/bin
 devices=/usr/lib/virtax/devices
@@ -29,11 +29,12 @@ none_runs() {
     done
 }
 
-# The releases after it have rules of their own with the numbers of this
-# build's, and would leave a state it takes for another.
+# A build goes on the release it was made from: what the installer laid down
+# beside the programs is that release's.
 for role in $roles; do
     has=$(head -n 1 "/var/lib/virtax/installed-server-version-$role" 2> /dev/null || true)
-    [ "$has" = "$release" ] || fail "this host's Virtax ($role) is ${has:-not here}, and this build goes on $release alone: install that first (README, Run it)"
+    [ -n "$has" ] || fail "there is no Virtax ($role) on this host: install $release first (README, Run it)"
+    [ "$has" = "$release" ] || fail "this host's Virtax ($role) is $has, and this build goes on $release: device/onto $has makes the one for it"
 done
 for place in $ours; do
     [ -x "$built/${place##*/}" ] || fail "$built/${place##*/} is not there: build it first"
