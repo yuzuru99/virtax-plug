@@ -1,0 +1,202 @@
+#!/usr/bin/env python3
+"""Puts Plug on another release of Virtax.
+
+    device/onto RELEASE [DIRECTORY]
+
+RELEASE is a release's number, such as 0.1.27. The release, with Plug on it,
+is in DIRECTORY afterwards, or beside this repository in virtax-plug-RELEASE:
+build and install it from there. This repository is left as it is.
+
+A release this repository has a branch for, virtax-RELEASE, is taken from there.
+For any other, what is taken over is the last commit here, as a change to the
+release in device/release. git takes over what it can. Two things it cannot know are done
+here: the line that says which rules a build applies, which most releases
+change, and a value of ours that is missing where the release's own code makes
+one of the messages Plug adds to. Then every part that is installed is checked
+by the compiler. What still does not fit is said, and is left for a person.
+"""
+
+import collections
+import json
+import os
+import re
+import subprocess
+import sys
+import tempfile
+
+VIRTAX = "https://github.com/boxd-sh/virtax"
+HERE = os.path.dirname(os.path.dirname(os.path.realpath(__file__)))
+PARTS = [
+    "virtax-control", "virtax-worker", "virtax-vmm", "virtax-ingress", "virtax-cli",
+    "virtax-devices", "virtax-powercut",
+]
+LIB, RULES = "cluster/src/lib.rs", "cluster/src/rules.rs"
+# The rules a build applies, as Virtax writes them and as Plug does.
+THEIRS = re.compile(r"(?m)^(pub const APPLIES: .*) \{ from: (\d+), to: (\d+) \};$")
+OURS = re.compile(r"(?m)^(pub const APPLIES: .*) \{\n    from: (\d+),\n    to: (\d+) \+ rules::plug::PLUG,\n\};$")
+# The fields Plug adds, and what a message that says nothing of them has.
+FIELDS = {
+    "device_programs": "Vec::new()", "served": "Vec::new()", "servers": "Vec::new()",
+    "programs": "Vec::new()", "devices": "Default::default()",
+}
+
+
+def fail(why):
+    sys.exit(f"device/onto: {why}")
+
+
+def git(*args, at=HERE, env=None, ok=(0,)):
+    ran = subprocess.run(
+        ["git", *args], cwd=at, capture_output=True, text=True, env={**os.environ, **(env or {})}
+    )
+    if ran.returncode not in ok:
+        fail(f"git {' '.join(args)}: {ran.stderr.strip()}")
+    return ran.stdout.strip()
+
+
+def release_here(number):
+    """The commit of a release, fetched from Virtax when it is not here."""
+    tag = f"refs/tags/v{number}"
+    if not git("rev-parse", "-q", "--verify", tag, ok=(0, 1)):
+        short = git("rev-parse", "--is-shallow-repository") == "true"
+        git("fetch", "-q", "--no-tags", *(["--depth", "1"] if short else []), VIRTAX, f"{tag}:{tag}")
+    return git("rev-parse", f"{tag}^{{commit}}")
+
+
+def ready(release):
+    """Fetches the branch this repository comes with for a release: whether
+    there is one."""
+    branch = f"refs/heads/virtax-{release}"
+    if not git("ls-remote", "origin", branch, ok=(0, 128)):
+        return False
+    short = git("rev-parse", "--is-shallow-repository") == "true"
+    git("fetch", "-q", *(["--depth", "1"] if short else []), "origin", branch)
+    return True
+
+
+def one_change(base):
+    """This repository's last commit as one change to `base`, with the line of
+    the rules as `base` has it."""
+    lib, found = OURS.subn(r"\1 { from: \2, to: \3 };", git("show", f"HEAD:{LIB}"))
+    if found != 1:
+        fail(f"{LIB} does not say that this build has Plug's rules")
+    with tempfile.TemporaryDirectory() as scratch:
+        index = {"GIT_INDEX_FILE": os.path.join(scratch, "index")}
+        plain = os.path.join(scratch, "lib.rs")
+        with open(plain, "w") as file:
+            file.write(lib + "\n")
+        git("read-tree", "HEAD", env=index)
+        blob = git("hash-object", "-w", "--no-filters", plain)
+        git("update-index", "--cacheinfo", f"100644,{blob},{LIB}", env=index)
+        tree = git("write-tree", env=index)
+    who = {f"GIT_{role}_{what}": "plug" for role in ("AUTHOR", "COMMITTER") for what in ("NAME", "EMAIL")}
+    return git("commit-tree", tree, "-p", base, "-m", "Plug", env=who)
+
+
+def edit(path, change):
+    with open(path) as file:
+        before = file.read()
+    after = change(before)
+    if after != before:
+        with open(path, "w") as file:
+            file.write(after)
+    return after != before
+
+
+def errors(at, tests):
+    """What the compiler says against the parts, as it says it for programs."""
+    args = [arg for part in PARTS for arg in ("-p", part)]
+    if tests:
+        args = ["--workspace", "--tests"]
+    ran = subprocess.run(
+        ["cargo", "check", "--keep-going", "--message-format=json", *args],
+        cwd=at, stdout=subprocess.PIPE, text=True,
+    )
+    said = []
+    for line in ran.stdout.splitlines():
+        message = json.loads(line) if line.startswith("{") else {}
+        if message.get("reason") == "compiler-message" and message["message"]["level"] == "error":
+            said.append(message["message"])
+    return ran.returncode, said
+
+
+def filled(at, said):
+    """Fills in the fields of ours that a literal lacks: how many."""
+    lacking = collections.defaultdict(set)
+    for message in said:
+        if (message.get("code") or {}).get("code") != "E0063":
+            continue
+        fields = re.findall(r"`(\w+)`", message["message"].split(" in initializer")[0])
+        if fields and all(field in FIELDS for field in fields):
+            span = next(span for span in message["spans"] if span["is_primary"])
+            lacking[span["file_name"]].add((span["byte_end"], tuple(fields)))
+    for name, places in lacking.items():
+        path = os.path.join(at, name)
+        with open(path, "rb") as file:
+            text = file.read()
+        for end, fields in sorted(places, reverse=True):
+            brace = text.index(b"{", end) + 1
+            line = text[text.rfind(b"\n", 0, brace) + 1 : brace]
+            lead = b"\n" + b" " * (len(line) - len(line.lstrip()) + 4)
+            if text[brace : brace + 1] != b"\n":
+                lead = b" "
+            for field in fields:
+                text = text[:brace] + lead + f"{field}: {FIELDS[field]},".encode() + text[brace:]
+        with open(path, "wb") as file:
+            file.write(text)
+    return sum(len(places) for places in lacking.values())
+
+
+def main():
+    args = [arg for arg in sys.argv[1:] if arg != "--tests"]
+    tests = "--tests" in sys.argv[1:]
+    if not 1 <= len(args) <= 2 or not re.fullmatch(r"v?\d+\.\d+\.\d+", args[0]):
+        sys.exit(__doc__.strip())
+    release = args[0].removeprefix("v")
+    at = os.path.abspath(args[1] if len(args) == 2 else os.path.join(HERE, "..", f"virtax-plug-{release}"))
+    if os.path.exists(at):
+        fail(f"{at} is there already")
+    base = git("show", "HEAD:device/release")
+    if release == base:
+        fail(f"this repository is on {base} as it is")
+    if ready(release):
+        git("worktree", "add", "-q", "--detach", at, "FETCH_HEAD")
+        print(f"{at} is Virtax {release} with Plug: build and install it there")
+        return
+
+    change = one_change(release_here(base))
+    git("worktree", "add", "-q", "--detach", at, release_here(release))
+    git("cherry-pick", "--no-commit", change, at=at, ok=(0, 1))
+    left = []
+    for name in git("diff", "--name-only", "--diff-filter=U", at=at).splitlines():
+        if not git("ls-tree", "HEAD", "--", name, at=at):
+            # The release does not have this file of Virtax's: nothing to change.
+            git("rm", "-q", "-f", "--", name, at=at)
+        elif "test" in name:
+            # All Plug adds to a test of Virtax's is the fields filled in below.
+            git("checkout", "--ours", "--", name, at=at)
+            git("add", "--", name, at=at)
+        else:
+            left.append(name)
+    if left:
+        fail("\n".join([f"{at}: Virtax {release} changed what Plug changes too, in", *left]))
+    if not edit(os.path.join(at, LIB), lambda text: THEIRS.sub(
+        r"\1 {\n    from: \2,\n    to: \3 + rules::plug::PLUG,\n};", text)):
+        fail(f"{at}: {LIB} of Virtax {release} does not say which rules it applies as this knows it")
+    edit(os.path.join(at, RULES), lambda text: re.sub(
+        r"(?m)^    rules >= ([A-Z_]+)$", r"    plug::own(rules) >= \1", text))
+    edit(os.path.join(at, "device/release"), lambda _: release + "\n")
+
+    code, said = errors(at, tests)
+    while filled(at, said):
+        code, said = errors(at, tests)
+    if code:
+        for message in said:
+            print(message["rendered"], file=sys.stderr)
+        fail(f"{at}: Plug does not fit Virtax {release} as it is, for what the compiler says above")
+    git("add", "-A", at=at)
+    print(f"{at} is Virtax {release} with Plug: build and install it there")
+
+
+if __name__ == "__main__":
+    main()
