@@ -29,6 +29,7 @@ import json
 import os
 import re
 import shutil
+import signal
 import subprocess
 import sys
 import tarfile
@@ -158,7 +159,9 @@ class Release:
 
 def repacked(source, made, swapped=None, added=None):
     """`source` as `made`, with the files `swapped` in place of its own of the
-    same names, and those `added`."""
+    same names, and those `added`. All of it is root's: Virtax's has the
+    number of whoever packed it, and a user of a server who had that number
+    could put a program there that the worker runs."""
     left = dict(swapped or {})
     with (
         tarfile.open(source) as old,
@@ -166,6 +169,8 @@ def repacked(source, made, swapped=None, added=None):
         tarfile.open(fileobj=whole, mode="w") as new,
     ):
         for member in old:
+            member.uid = member.gid = 0
+            member.uname = member.gname = "root"
             path = left.pop(member.name, None)
             if path:
                 member.size = os.path.getsize(path)
@@ -259,15 +264,28 @@ def served(release, targets):
 def with_release(text, url, version):
     """A cluster file's text with this release in place of the one it names,
     and with the rules taken up soon unless it says when."""
+    spec = tomllib.loads(text)
+    cluster = spec.setdefault("cluster", {})
+    soon = "raise_after" not in cluster
     kept, inside = [], False
     for line in text.splitlines():
         if re.match(r"\s*\[", line):
             inside = re.match(r"\s*\[\s*release\s*\]", line) is not None
         if not inside:
             kept.append(line)
-            if re.match(r"\s*\[\s*cluster\s*\]", line) and "raise_after" not in tomllib.loads(text)["cluster"]:
+            if soon and re.match(r"\s*\[\s*cluster\s*\]", line):
                 kept.append("raise_after = 10")
-    return "\n".join([*kept, "", "[release]", f'url = "{url}"', f'version = "{version}"', ""])
+                cluster["raise_after"] = 10
+    if "raise_after" not in cluster:
+        # It says only what is under it, such as [cluster.worker].
+        kept += ["", "[cluster]", "raise_after = 10"]
+        cluster["raise_after"] = 10
+    made = "\n".join([*kept, "", "[release]", f'url = "{url}"', f'version = "{version}"', ""])
+    spec["release"] = {"url": url, "version": version}
+    with contextlib.suppress(tomllib.TOMLDecodeError):
+        if tomllib.loads(made) == spec:
+            return made
+    return None
 
 
 def first_plug(spec, state):
@@ -342,6 +360,13 @@ def main():
     if os.path.exists(os.path.join(beside, ".virtax-state/api-key")):
         first_plug(spec, os.path.join(beside, ".virtax-state"))
 
+    if not with_release(text, "", ""):
+        fail(f"{given}: its release is not found to be put in place of: write it as a table, under a line [release]")
+    # Ended from outside, it still takes away the copy, which has what the file has of keys.
+    for ending in (signal.SIGTERM, signal.SIGHUP):
+        if signal.getsignal(ending) == signal.SIG_DFL:
+            signal.signal(ending, signal.default_int_handler)
+
     with served(release, targets) as url:
         # Beside the file itself: what it names, and the cluster's keys, are found from there.
         handle, copy = tempfile.mkstemp(prefix=".with-plug-", suffix=".toml", dir=beside)
@@ -357,4 +382,8 @@ def main():
 
 
 if __name__ == "__main__":
-    main()
+    try:
+        main()
+    except KeyboardInterrupt:
+        fail("stopped before it was done: run it again. A worker it had drained by then "
+             "takes machines again after `vx node undrain NAME`")

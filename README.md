@@ -185,7 +185,7 @@ A request that was lost would never end. One answered twice, or in the wrong mac
 | **900,000 requests** over 100 live moves between two servers | 0 wrong |
 | Captured a machine 25 times with a ten-second request under way | it was held for 3.1 ms at the median, 7.0 ms at worst |
 | Looked at 154 disks in two different ways | 154 came out the same |
-| Ran Virtax's own tests with the change | some 4,900 pass, none fails ([more](#tests)) |
+| Ran Virtax's own tests with the change | some 5,800 pass, none fails ([more](#tests)) |
 
 ```console
 $ sudo -E ledger --base DISK --forks 60 --seed 7
@@ -287,9 +287,9 @@ The first has a machine that means harm put on a queue what no driver would. The
 
 Each of 0.1.26 to 0.1.29 was installed with Plug on Ubuntu 24.04 with Linux 7.0, and the village, the SQLite scenario and `ledger` run. The village lost the same 31 of 64 houses each time.
 
-`device/install` was also run over all it may find: nothing, Virtax without Plug, Plug on an older release, and our first build. A machine hibernated before woke after it with its memory and its disks as they were, and a point captured before could still be forked. On two servers a machine kept running while both were changed from Virtax to Plug, and stood still for a second and a half at most. After that, 40 moves with requests under way had none answered wrong.
+`device/install` was also run over all it may find: nothing, Virtax without Plug, Plug on an older release, and our first build. A machine hibernated before woke after it with its memory and its disks as they were, and a point captured before could still be forked. On two servers a machine kept running while both were changed from Virtax to Plug, and stood still for a second and a half at most. After that, 40 moves with requests under way had none answered wrong. Stopped at seven moments, it went through each time when it was run again. Once a worker was left drained, and `vx node undrain` brought it back, as `device/install` says when it is stopped.
 
-Virtax's own tests of what the change is in, and of what stands on it, pass on 0.1.29: 292 of the monitor and 115 that need KVM, 15 that save a whole machine and carry it on, 1,281 of the cluster's library, and some 3,200 of the worker, storage, ingress, control plane, SDK and `vx`. We did not run those of the parts it leaves alone, such as the installer, nor any on arm64. The suite was worth having. One of its KVM tests failed beside ours and never alone, and showed that starting a device's program forked the monitor, which takes private memory out of the machine's sight. It is started without a fork now.
+Virtax's own tests pass with the change on 0.1.29: 292 of the monitor and 115 that need KVM, 15 that save a whole machine and carry it on, 1,281 of the cluster's library, and some 4,100 of the worker, storage, ingress, control plane, installer, guest's init, SDK and `vx`. None was run on arm64. The suite was worth having. One of its KVM tests failed beside ours and never alone, and showed that starting a device's program forked the monitor, which takes private memory out of the machine's sight. It is started without a fork now.
 
 ## What it does not do
 
