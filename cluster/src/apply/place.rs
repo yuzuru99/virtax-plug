@@ -343,11 +343,16 @@ pub fn under_machine(state: &State, machine: &proto::Placed) -> BTreeSet<String>
         .unwrap_or_default()
 }
 
-/// Every layer of the memory taken of `point`.
+/// Every layer of the memory taken of `point`: from the fifteenth rules, of
+/// the hidden point it carries when it was captured of a hibernated machine.
 fn under_point(state: &State, point: &str) -> BTreeSet<String> {
+    let point = match crate::rules::fifteenth(state) {
+        true => super::carrier(state, point),
+        false => String::from(point),
+    };
     state
         .table::<Taken>()
-        .get(&String::from(point))
+        .get(&point)
         .and_then(|taken| taken.taken.as_ref())
         .into_iter()
         .flat_map(|taken| &taken.memory)

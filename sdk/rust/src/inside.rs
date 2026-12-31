@@ -440,19 +440,23 @@ impl Client {
                 request: Some(api::exec_request::Request::Typed(typed.wire())),
             },
         );
+        let (typed, holding) = until_given_up(typed);
         let written = self
             .services
             .inside
             .clone()
             .exec(tokio_stream::once(start).chain(typed))
             .await?;
-        Ok(Box::pin(through(
-            Box::pin(written.into_inner().filter_map(|written| match written {
-                Ok(written) => Written::from_wire(written).map(Ok),
-                Err(status) => Some(Err(Error::from(status))),
-            })),
-            last_written,
-        )))
+        Ok(held(
+            Box::pin(through(
+                Box::pin(written.into_inner().filter_map(|written| match written {
+                    Ok(written) => Written::from_wire(written).map(Ok),
+                    Err(status) => Some(Err(Error::from(status))),
+                })),
+                last_written,
+            )),
+            holding,
+        ))
     }
 
     pub(crate) async fn join_exec(
@@ -474,19 +478,23 @@ impl Client {
                 request: Some(api::join_request::Request::Typed(typed.wire())),
             },
         );
+        let (typed, holding) = until_given_up(typed);
         let written = self
             .services
             .inside
             .clone()
             .join(tokio_stream::once(start).chain(typed))
             .await?;
-        Ok(Box::pin(through(
-            Box::pin(written.into_inner().filter_map(|written| match written {
-                Ok(written) => Written::from_wire(written).map(Ok),
-                Err(status) => Some(Err(Error::from(status))),
-            })),
-            last_written,
-        )))
+        Ok(held(
+            Box::pin(through(
+                Box::pin(written.into_inner().filter_map(|written| match written {
+                    Ok(written) => Written::from_wire(written).map(Ok),
+                    Err(status) => Some(Err(Error::from(status))),
+                })),
+                last_written,
+            )),
+            holding,
+        ))
     }
 
     pub(crate) async fn tunnel(
@@ -604,15 +612,20 @@ impl Client {
                 cut: false,
             })),
         });
+        let (said, holding) = until_given_up(said);
         let back = self
             .services
             .inside
             .clone()
             .call(tokio_stream::once(start).chain(said))
             .await?;
-        Ok(Box::pin(back.into_inner().map(|chunk| {
-            chunk.map(|chunk| chunk.bytes).map_err(Error::from)
-        })))
+        Ok(held(
+            Box::pin(
+                back.into_inner()
+                    .map(|chunk| chunk.map(|chunk| chunk.bytes).map_err(Error::from)),
+            ),
+            holding,
+        ))
     }
 }
 
@@ -677,4 +690,58 @@ fn halves(
         while let Ok(Some(_)) = back.message().await {}
     });
     Box::pin(tokio_stream::wrappers::ReceiverStream::new(receive))
+}
+
+/// What a call that is answered as it is sent sends, ending once the answers it belongs to are dropped. A caller gives
+/// such a call up by dropping its answers, and the call then ends at the other end too, whatever input the caller
+/// still holds open: HTTP/2 holds a call open while what it sends has not ended.
+pub(crate) struct UntilGivenUp<S> {
+    input: std::pin::Pin<Box<S>>,
+    given_up: tokio::sync::oneshot::Receiver<()>,
+    ended: bool,
+}
+
+impl<S: Stream> Stream for UntilGivenUp<S> {
+    type Item = S::Item;
+
+    fn poll_next(
+        mut self: std::pin::Pin<&mut Self>,
+        cx: &mut std::task::Context<'_>,
+    ) -> std::task::Poll<Option<S::Item>> {
+        use std::future::Future as _;
+        if self.ended {
+            return std::task::Poll::Ready(None);
+        }
+        if std::pin::Pin::new(&mut self.given_up).poll(cx).is_ready() {
+            self.ended = true;
+            return std::task::Poll::Ready(None);
+        }
+        self.input.as_mut().poll_next(cx)
+    }
+}
+
+/// INPUT, ending once what [`held`] is given is dropped.
+pub(crate) fn until_given_up<S: Stream>(
+    input: S,
+) -> (UntilGivenUp<S>, tokio::sync::oneshot::Sender<()>) {
+    let (holding, given_up) = tokio::sync::oneshot::channel();
+    (
+        UntilGivenUp {
+            input: Box::pin(input),
+            given_up,
+            ended: false,
+        },
+        holding,
+    )
+}
+
+/// ANSWERS, holding what ends the call's input until they are dropped.
+pub(crate) fn held<T: Send + 'static>(
+    answers: Answers<T>,
+    holding: tokio::sync::oneshot::Sender<()>,
+) -> Answers<T> {
+    Box::pin(answers.map(move |answer| {
+        let _ = &holding;
+        answer
+    }))
 }

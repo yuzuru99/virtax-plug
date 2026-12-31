@@ -80,7 +80,15 @@ fn alpine(size: u64) -> (tempfile::TempDir, std::path::PathBuf, Converted) {
     let mut file = File::create_new(&path).expect("a new file");
     let image = ImageName::new("docker.io/library/alpine:3.20");
     let digest = resolve(&image, None, &public()).expect("alpine resolves");
-    let converted = convert(&image, &digest, None, &public(), &mut file).expect("alpine converts");
+    let converted = convert(
+        &image,
+        &digest,
+        None,
+        &public(),
+        &std::env::temp_dir(),
+        &mut file,
+    )
+    .expect("alpine converts");
     drop(file);
     finish(&path, size).expect("finished");
     (directory, path, converted)
@@ -146,6 +154,7 @@ fn a_name_that_is_not_an_image_name_is_no_such_image() {
         &ImageDigest::new(SOME_DIGEST),
         None,
         &public(),
+        &std::env::temp_dir(),
         &mut file,
     );
     assert!(
@@ -169,6 +178,7 @@ fn a_digest_that_is_not_a_digest_is_no_such_image_and_nothing_is_fetched() {
             &ImageDigest::new(digest),
             None,
             &public(),
+            &std::env::temp_dir(),
             &mut file,
         );
         assert!(
@@ -209,6 +219,7 @@ fn a_digest_from_another_image_is_not_fetched_under_this_name() {
         &ImageDigest::new(SOME_DIGEST),
         None,
         &public(),
+        &std::env::temp_dir(),
         &mut file,
     );
     assert!(

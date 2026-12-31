@@ -364,6 +364,7 @@ pub fn convert(
     digest: &ImageDigest,
     credentials: Option<&Credentials>,
     reach: &Reach,
+    scratch: &std::path::Path,
     sink: &mut dyn Sink,
 ) -> Result<Converted, ImageError> {
     convert_for(
@@ -372,18 +373,22 @@ pub fn convert(
         credentials,
         reach,
         Architecture::of_this_host(),
+        scratch,
         sink,
     )
 }
 
 /// As [`convert`], for `architecture`: unpacking runs nothing of the image,
-/// so a worker of one architecture makes a disk of the other.
+/// so a worker of one architecture makes a disk of the other. `scratch`, on
+/// the worker's disk, holds for the time of a layer a big file a layer above
+/// hides, and nothing after.
 pub fn convert_for(
     image: &ImageName,
     digest: &ImageDigest,
     credentials: Option<&Credentials>,
     reach: &Reach,
     architecture: Architecture,
+    scratch: &std::path::Path,
     sink: &mut dyn Sink,
 ) -> Result<Converted, ImageError> {
     converted(
@@ -392,6 +397,7 @@ pub fn convert_for(
         credentials,
         reach,
         architecture,
+        scratch,
         go::Unpacked::Whole,
         sink,
     )
@@ -400,12 +406,14 @@ pub fn convert_for(
 /// As [`convert_for`], for a disk: its layers unpack, read, decompressed
 /// and held to their diff ids whether written or not, to at most `most`
 /// bytes in all, past which it fails, saying so.
+#[expect(clippy::too_many_arguments, reason = "the parts of one conversion")]
 pub(crate) fn convert_at_most(
     image: &ImageName,
     digest: &ImageDigest,
     credentials: Option<&Credentials>,
     reach: &Reach,
     architecture: Architecture,
+    scratch: &std::path::Path,
     most: u64,
     sink: &mut dyn Sink,
 ) -> Result<Converted, ImageError> {
@@ -415,17 +423,20 @@ pub(crate) fn convert_at_most(
         credentials,
         reach,
         architecture,
+        scratch,
         go::Unpacked::AtMost(most),
         sink,
     )
 }
 
+#[expect(clippy::too_many_arguments, reason = "the parts of one conversion")]
 fn converted(
     image: &ImageName,
     digest: &ImageDigest,
     credentials: Option<&Credentials>,
     reach: &Reach,
     architecture: Architecture,
+    scratch: &std::path::Path,
     unpacked: go::Unpacked,
     sink: &mut dyn Sink,
 ) -> Result<Converted, ImageError> {
@@ -439,6 +450,7 @@ fn converted(
         credentials,
         &reach.told(),
         architecture,
+        scratch,
         go::Bounds {
             stall: go::STALL,
             unpacked,

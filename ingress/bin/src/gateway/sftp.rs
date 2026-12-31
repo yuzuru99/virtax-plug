@@ -282,8 +282,10 @@ fn home_if_empty(path: SftpString) -> FilePath {
     }
 }
 
+/// A name as the client is given it: its bytes as the machine has them,
+/// UTF-8 or not, so that two names are never made one.
 fn text(bytes: &[u8]) -> SftpString {
-    SftpString::from(String::from_utf8_lossy(bytes).into_owned())
+    SftpString::from(bytes)
 }
 
 fn length_of(size: usize) -> u64 {
@@ -1016,6 +1018,84 @@ mod tests {
         sftp.remove_dir("/notes").await.unwrap();
         assert!(!root.path().join("notes").exists());
         assert_eq!(sftp.canonicalize(".").await.unwrap().as_bytes(), b"/");
+    }
+
+    /// A name is taken and given as its bytes: two files whose names differ
+    /// only in a byte that is no UTF-8 arrive as two, are listed under their
+    /// own names, and are fetched, resolved and followed by them.
+    #[tokio::test]
+    async fn names_that_are_not_utf8_pass_as_their_bytes() {
+        use std::os::unix::ffi::OsStrExt as _;
+        let root = tempfile::tempdir().unwrap();
+        let sftp = session(root.path()).await;
+        sftp.create_dir("/mine").await.unwrap();
+        let names: [&[u8]; 2] = [b"caf\xe8.txt", b"caf\xe9.txt"];
+        for name in names {
+            let path = [&b"/mine/"[..], name].concat();
+            let mut file = sftp.create(path.as_slice()).await.unwrap();
+            file.write_all(name).await.unwrap();
+            file.shutdown().await.unwrap();
+        }
+        until("both files' close", || {
+            names.iter().all(|name| {
+                holds(
+                    &root
+                        .path()
+                        .join("mine")
+                        .join(std::ffi::OsStr::from_bytes(name)),
+                    name,
+                )
+            })
+        })
+        .await;
+        let mut on_disk: Vec<Vec<u8>> = std::fs::read_dir(root.path().join("mine"))
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name().as_bytes().to_vec())
+            .collect();
+        on_disk.sort();
+        assert_eq!(
+            on_disk,
+            names.map(<[u8]>::to_vec),
+            "two files, under their own names"
+        );
+
+        let mut listed: Vec<Vec<u8>> = sftp
+            .read_dir("/mine")
+            .await
+            .unwrap()
+            .map(|entry| entry.file_name().into_bytes())
+            .collect();
+        listed.sort();
+        assert_eq!(
+            listed,
+            names.map(<[u8]>::to_vec),
+            "listed under their own names"
+        );
+
+        for name in names {
+            let path = [&b"/mine/"[..], name].concat();
+            let mut read = Vec::new();
+            sftp.open(path.as_slice())
+                .await
+                .unwrap()
+                .read_to_end(&mut read)
+                .await
+                .unwrap();
+            assert_eq!(read, name, "fetched under its own name");
+            assert_eq!(
+                sftp.canonicalize(path.as_slice()).await.unwrap().as_bytes(),
+                path.as_slice(),
+                "resolved under its own name"
+            );
+        }
+        let link = root.path().join(std::ffi::OsStr::from_bytes(b"link\xff"));
+        std::os::unix::fs::symlink(std::ffi::OsStr::from_bytes(b"mine/caf\xe8.txt"), &link)
+            .unwrap();
+        assert_eq!(
+            sftp.read_link(&b"/link\xff"[..]).await.unwrap().as_bytes(),
+            b"mine/caf\xe8.txt",
+            "followed to its own name"
+        );
     }
 
     /// A file fetched is one file from its opening to its end: a new file

@@ -704,6 +704,11 @@ impl Default for Hearing {
 /// does not serve the volume and the Drop was not for a removal.
 pub const DROPPED_NOT_SERVED: &str = "told dropped a disk the storage server does not serve, whose machine is not removed: the disk stays held here, and nothing of the drop is taken";
 
+/// Why a Drop for a removal is failed, from the twelfth rules, that the
+/// storage server answered Dropped for a disk it does not serve before the
+/// record marks the disk lost by this worker: it is asked again once marked.
+pub const DROPPED_AWAITS_MARK: &str = "told dropped a disk the storage server does not serve before the record marks it lost by this worker: the disk stays held here, and the drop is taken once the mark is in";
+
 /// Why an order is failed that the storage server was given on a
 /// conversation that ended before it answered.
 pub const STARTED_AGAIN: &str =
@@ -1095,10 +1100,13 @@ impl Hearing {
         self.changed.subscribe()
     }
 
-    /// Whether a Dropped told for `volume` leaves it held: the storage server
-    /// does not serve it, and no Drop for a removal of its machine waits for
-    /// an answer. The worker, not the server, knows the machine is not
-    /// removed.
+    /// Whether a Dropped told for `volume` leaves it held, as an answer to a
+    /// let-go for anything but a removal: the storage server does not serve
+    /// it, and no Drop for a removal of its machine waits for an answer. The
+    /// worker, not the server, knows the machine is not removed. When such a
+    /// Drop waits, the Dropped answers that removal, which from the twelfth
+    /// rules lets the disk go only once the record marks it lost by this
+    /// worker (see [`Self::awaits_mark`]).
     fn keeps_held(&self, volume: &VolumeName) -> bool {
         self.read(|heard| heard.behind.contains_key(volume))
             && self
@@ -1106,6 +1114,21 @@ impl Hearing {
                     matches!(order, Order::Drop { volume: of, removed: true } if of == volume)
                 })
                 .is_empty()
+    }
+
+    /// Whether a Dropped told for `volume`, answering a Drop for its
+    /// machine's removal, waits for the record's mark: from the twelfth
+    /// rules, a disk the storage server does not serve that the record holds
+    /// and does not mark lost by this worker. Let go now, it would be held by
+    /// none and unmarked, and could be used again without its newest writes.
+    fn awaits_mark<C: Cluster>(&self, cluster: &C, volume: &VolumeName) -> bool {
+        virtax_cluster::rules::twelfth_number(cluster.rules())
+            && self.read(|heard| heard.behind.contains_key(volume))
+            && cluster
+                .state()
+                .volumes
+                .get(volume)
+                .is_some_and(|found| found.lost.as_ref() != Some(cluster.node()))
     }
 
     /// The orders the storage server has not answered yet that `of` picks.
@@ -1258,6 +1281,34 @@ impl Hearing {
         &self,
         sent: &[(Order, Option<virtax_program::TraceContext>)],
     ) -> Vec<(Order, Option<virtax_program::TraceContext>)> {
+        let rests = self.rests(sent);
+        sent.iter()
+            .zip(rests)
+            .filter_map(|((_, trace), rest)| rest.map(|rest| (rest, trace.clone())))
+            .collect()
+    }
+
+    /// Keeps of `sent` the orders that still wait for an answer, whole or
+    /// in part, as given: once more than twice as many as those unanswered,
+    /// and [`FLIGHT_SLACK`] more, are kept. What is left of each of those
+    /// kept is what it was before: an order with nothing left takes nothing
+    /// the others are paired with.
+    fn prune_in_flight(&self, sent: &mut Vec<(Order, Option<virtax_program::TraceContext>)>) {
+        let waiting = self
+            .unanswered
+            .lock()
+            .expect("the unanswered orders are not poisoned")
+            .len();
+        if sent.len() <= 2 * waiting + FLIGHT_SLACK {
+            return;
+        }
+        let mut rests = self.rests(sent).into_iter();
+        sent.retain(|_| rests.next().flatten().is_some());
+    }
+
+    /// What is left of each order of `sent`, in its place: none for one
+    /// answered.
+    fn rests(&self, sent: &[(Order, Option<virtax_program::TraceContext>)]) -> Vec<Option<Order>> {
         let unanswered = self
             .unanswered
             .lock()
@@ -1290,10 +1341,7 @@ impl Hearing {
                 *found = order.left_in(&unanswered[at]);
             }
         }
-        sent.iter()
-            .zip(rest)
-            .filter_map(|((_, trace), rest)| rest.map(|rest| (rest, trace.clone())))
-            .collect()
+        rest
     }
 
     pub fn take_local(&self) -> Option<Vec<LocalLayer>> {
@@ -1464,10 +1512,7 @@ async fn talk<C: Cluster>(
                 tokio::select! {
                     order = orders.recv() => {
                         let Some((order, trace)) = order else { return };
-                        if order.is_answered() {
-                            in_flight.retain(|(waiting, _)| !waiting.same(&order));
-                            in_flight.push((order.clone(), trace.clone()));
-                        }
+                        flown(&heard, &mut in_flight, &order, &trace);
                         let request = wire::TalkRequest {
                             from_worker: Some(wire::talk_request::FromWorker::Ordered(ordered_wire(order, trace))),
                         };
@@ -1547,6 +1592,27 @@ async fn send_forgets(sending: &mpsc::Sender<wire::TalkRequest>, forgotten: Vec<
         }
     }
     true
+}
+
+/// How many answered orders the orders in flight may hold beyond twice
+/// those unanswered before they are pruned.
+const FLIGHT_SLACK: usize = 64;
+
+/// Notes `order`, given to the storage server on this conversation, among
+/// those `in_flight`: an order it answers, in place of the same order given
+/// before. Those answered since leave them, a few at a time, so that what
+/// an order costs here does not grow with the orders given before it.
+fn flown(
+    heard: &Hearing,
+    in_flight: &mut Vec<(Order, Option<virtax_program::TraceContext>)>,
+    order: &Order,
+    trace: &Option<virtax_program::TraceContext>,
+) {
+    if order.is_answered() {
+        in_flight.retain(|(waiting, _)| !waiting.same(order));
+        heard.prune_in_flight(in_flight);
+        in_flight.push((order.clone(), trace.clone()));
+    }
 }
 
 /// Sends `lost` again on a new conversation; says whether it still holds.
@@ -1860,6 +1926,21 @@ async fn hear<C: Cluster>(
                     heard.change(|heard| {
                         for order in cut {
                             heard.failed.push((order, DROPPED_NOT_SERVED.to_owned()));
+                        }
+                    });
+                }
+                T::Dropped(dropped)
+                    if heard.awaits_mark(cluster, &VolumeName::from(dropped.volume.clone())) =>
+                {
+                    let volume = VolumeName::from(dropped.volume);
+                    tracing::warn!(%volume, "{DROPPED_AWAITS_MARK}");
+                    let cut = heard.unanswered(&|order| {
+                        matches!(order, Order::Drop { volume: of, .. } | Order::GiveUp(of) if *of == volume)
+                    });
+                    heard.answered(|order| cut.iter().any(|waiting| waiting.same(order)));
+                    heard.change(|heard| {
+                        for order in cut {
+                            heard.failed.push((order, DROPPED_AWAITS_MARK.to_owned()));
                         }
                     });
                 }
@@ -2850,6 +2931,8 @@ mod dropped_tests;
 mod given_back_tests;
 #[cfg(test)]
 mod gone_tests;
+#[cfg(test)]
+mod in_flight_tests;
 #[cfg(test)]
 mod keeps_logs_tests;
 #[cfg(test)]

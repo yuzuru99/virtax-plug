@@ -86,6 +86,7 @@ impl Hosted for Answering {
         let socket = self
             .socket(&machine)
             .ok_or_else(|| no_such_caller(&machine))?;
+        crate::services::library::passed(&socket).await;
         let first = vmm::CallRequest {
             method: CALL.to_owned(),
             said: Some(vmm::Characters {

@@ -2486,3 +2486,389 @@ fn a_freeze_after_a_failed_tail_was_ended_early_is_told_whole_after_a_stop() {
     drop(disk);
     let _ = engine.stop();
 }
+
+/// As a_failed_part_that_no_longer_reads_as_written_is_never_put_in_the_pool,
+/// with the volume's slot held when the layer is lost (a warm, a drop or a
+/// take-over of it under way): once the slot is let go, the volume is still
+/// refused here and the worker told why.
+#[test]
+fn a_volume_whose_slot_is_held_when_its_layer_is_lost_is_still_said_served_no_longer() {
+    let place = Place::small();
+    let root = watched(&place, "worker-0");
+    reclaims(&root, true);
+    let FailedPart {
+        engine, disk, held, ..
+    } = a_part_whose_sync_failed_waits_to_be_pushed(&place, &root);
+    engine.hold_slot_for(&VolumeName::from("v"), Duration::from_millis(1500));
+    held.let_go();
+    let since = Instant::now();
+    let told = || {
+        place.record.told().iter().any(|told| {
+            matches!(
+                told,
+                Told::Behind { volume, why: Some(why), .. }
+                    if volume.as_str() == "v" && why.contains("failed a sync")
+            )
+        })
+    };
+    while !told() {
+        assert!(
+            since.elapsed() < Duration::from_secs(15),
+            "the worker is told why once the slot is let go"
+        );
+        thread::sleep(Duration::from_millis(20));
+    }
+    reclaims(&root, false);
+    drop(disk);
+    let _ = engine.stop();
+}
+
+/// A part whose sync failed, its push read from the copy and held at the
+/// pool; then the copy's pages handed back as they were before (here every
+/// byte of the part's file made zero). A machine's read of the part's write
+/// the pool does not have yet waits for the push, and is read from the pool
+/// once it has it: what the machine wrote, never the copy's zeros.
+#[test]
+fn a_read_of_a_failed_part_the_pool_lacks_waits_for_the_push_and_reads_as_written() {
+    let place = Place::small();
+    let root = watched(&place, "worker-0");
+    let FailedPart {
+        engine,
+        disk,
+        held,
+        second,
+        ..
+    } = a_part_whose_sync_failed_waits_to_be_pushed(&place, &root);
+    let part = place.dir.path().join("worker-0/layers/v-0/0");
+    {
+        use std::os::unix::fs::FileExt;
+        let file = std::fs::OpenOptions::new()
+            .write(true)
+            .open(&part)
+            .expect("the failed part");
+        let len = file.metadata().expect("its size").len();
+        file.write_all_at(&vec![0; len as usize], 0)
+            .expect("its pages handed back as zeros");
+    }
+    let reading = {
+        let disk = Arc::clone(&disk);
+        thread::spawn(move || {
+            let mut read = vec![0; MIB as usize];
+            disk.read(MIB, &mut read).map(|()| read)
+        })
+    };
+    thread::sleep(Duration::from_millis(300));
+    assert!(
+        !reading.is_finished(),
+        "the read waits for the push to put what the pool lacks"
+    );
+    held.let_go();
+    let read = reading
+        .join()
+        .expect("joins")
+        .expect("read once the pool has it");
+    assert!(
+        read == second[MIB as usize..2 * MIB as usize],
+        "what the machine wrote, from the pool"
+    );
+    drop(disk);
+    let _ = engine.stop();
+}
+
+/// A read of what the push reads from the part only after the failed sync
+/// lost its pages (the third write, whose push comes after the second's):
+/// the push finds it no longer as written, and the read is refused, the
+/// volume served here no longer, never answered with the copy's bytes.
+#[test]
+fn a_read_of_a_failed_part_the_push_finds_torn_is_refused() {
+    let place = Place::small();
+    let root = watched(&place, "worker-0");
+    reclaims(&root, true);
+    let FailedPart {
+        engine, disk, held, ..
+    } = a_part_whose_sync_failed_waits_to_be_pushed(&place, &root);
+    let reading = {
+        let disk = Arc::clone(&disk);
+        thread::spawn(move || {
+            let mut read = vec![0; MIB as usize];
+            disk.read(2 * MIB, &mut read)
+        })
+    };
+    thread::sleep(Duration::from_millis(300));
+    held.let_go();
+    let read = reading.join().expect("joins");
+    reclaims(&root, false);
+    assert!(
+        matches!(read, Err(DiskError::Corrupt(_))),
+        "the read is refused, saying why: {read:?}"
+    );
+    drop(disk);
+    let _ = engine.stop();
+}
+
+/// The same read while the pool takes none of the push's writes for longer
+/// than a read waits: the read fails with the wait, never answered from the
+/// copy.
+#[test]
+fn a_read_of_a_failed_part_the_push_does_not_put_within_the_bound_fails() {
+    let place = Place::small();
+    let root = watched(&place, "worker-0");
+    let FailedPart {
+        engine, disk, held, ..
+    } = a_part_whose_sync_failed_waits_to_be_pushed(&place, &root);
+    let since = Instant::now();
+    let mut read = vec![0; MIB as usize];
+    let read = disk.read(MIB, &mut read);
+    assert!(
+        matches!(&read, Err(DiskError::Io { source, .. }) if source.kind() == std::io::ErrorKind::TimedOut),
+        "the read fails with the wait: {read:?}"
+    );
+    assert!(
+        since.elapsed() >= Duration::from_secs(9),
+        "after the bound: {:?}",
+        since.elapsed()
+    );
+    held.let_go();
+    drop(disk);
+    let _ = engine.stop();
+}
+
+/// A read of a failed part waits for the push holding none of the layer's
+/// read guards: a let-go that takes them for writing meanwhile (the room
+/// keeper's, as the push's give-back does) goes on at once, a read of a part
+/// the pool has is answered meanwhile in well under a second, and the
+/// waiting read is answered with what the machine wrote once the pool has it.
+#[test]
+fn a_read_waiting_for_the_push_holds_up_neither_a_let_go_nor_another_read() {
+    let place = Place::small();
+    let root = watched(&place, "worker-0");
+    let FailedPart {
+        engine,
+        disk,
+        held,
+        first,
+        second,
+        ..
+    } = a_part_whose_sync_failed_waits_to_be_pushed(&place, &root);
+    let waiting = {
+        let disk = Arc::clone(&disk);
+        thread::spawn(move || {
+            let mut read = vec![0; MIB as usize];
+            disk.read(MIB, &mut read).map(|()| read)
+        })
+    };
+    thread::sleep(Duration::from_millis(300));
+    assert!(!waiting.is_finished(), "the read waits for the push");
+    let letting_go = {
+        let engine = Arc::clone(&engine);
+        thread::spawn(move || engine.make_room(u64::MAX))
+    };
+    thread::sleep(Duration::from_millis(200));
+    let since = Instant::now();
+    let mut healthy = vec![0; 4096];
+    disk.read(0, &mut healthy)
+        .expect("a read of what the pool has");
+    assert!(
+        since.elapsed() < Duration::from_secs(1),
+        "answered while the other read waits: {:?}",
+        since.elapsed()
+    );
+    assert!(healthy == first[..4096], "as written");
+    let _ = letting_go.join().expect("joins");
+    held.let_go();
+    let read = waiting
+        .join()
+        .expect("joins")
+        .expect("read once the pool has it");
+    assert!(
+        read == second[MIB as usize..2 * MIB as usize],
+        "what the machine wrote, from the pool"
+    );
+    drop(disk);
+    let _ = engine.stop();
+}
+
+/// As a_failed_part_that_no_longer_reads_as_written_is_never_put_in_the_pool,
+/// then the volume dropped for its machine's removal: its live layer can be
+/// frozen nowhere, so its copy is given up as it is, at once, and that drop
+/// is refused, the volume behind, so that the worker asks again only once
+/// the record marks the disk lost; the drop asked again is told. A drop for
+/// anything else is refused, the disk held here.
+#[test]
+fn a_volume_whose_live_layer_is_lost_is_let_go_at_its_machines_removal() {
+    let place = Place::small();
+    let root = watched(&place, "worker-0");
+    reclaims(&root, true);
+    let FailedPart {
+        engine, disk, held, ..
+    } = a_part_whose_sync_failed_waits_to_be_pushed(&place, &root);
+    held.let_go();
+    let since = Instant::now();
+    while disk.read(0, &mut [0u8; 4096]).is_ok() {
+        assert!(
+            since.elapsed() < Duration::from_secs(30),
+            "the layer is lost"
+        );
+        thread::sleep(Duration::from_millis(20));
+    }
+    reclaims(&root, false);
+    drop(disk);
+    let volume = VolumeName::from("v");
+    assert!(
+        engine.drop_volume_for(&volume, DropFor::Stop).is_err(),
+        "a drop for a stop is refused: the disk stays held here"
+    );
+    let dropped = |place: &Place| {
+        place
+            .record
+            .told()
+            .iter()
+            .any(|told| matches!(told, Told::Dropped(dropped) if *dropped == volume))
+    };
+    let started = Instant::now();
+    assert!(
+        matches!(
+            engine.drop_volume_for(&volume, DropFor::Removal),
+            Err(EngineError::Behind { .. })
+        ),
+        "the drop for its machine's removal is refused, the volume behind"
+    );
+    assert!(
+        started.elapsed() < Duration::from_secs(2),
+        "at once, no freeze tried: {:?}",
+        started.elapsed()
+    );
+    assert!(
+        engine.disk(&volume).is_none(),
+        "nothing of it is served here"
+    );
+    assert!(
+        !dropped(&place),
+        "no drop is told before the worker asks again"
+    );
+    engine
+        .drop_volume_for(&volume, DropFor::Removal)
+        .expect("asked again, it is let go");
+    assert!(dropped(&place), "the drop asked again is told");
+    let _ = engine.stop();
+}
+
+/// A layer lost while nothing else says it (as when a drop held the volume's
+/// slot until its disk was gone): the drop that finds it says it itself,
+/// whatever it is for. A drop for a stop is refused, and the worker is told
+/// the volume is served here no longer, and why.
+#[test]
+fn a_drop_that_finds_a_lost_layer_says_it_itself() {
+    let place = Place::small();
+    let root = watched(&place, "worker-0");
+    reclaims(&root, true);
+    let FailedPart {
+        engine, disk, held, ..
+    } = a_part_whose_sync_failed_waits_to_be_pushed(&place, &root);
+    engine.leave_losses_untold(true);
+    held.let_go();
+    let since = Instant::now();
+    while disk.read(0, &mut [0u8; 4096]).is_ok() {
+        assert!(
+            since.elapsed() < Duration::from_secs(30),
+            "the layer is lost"
+        );
+        thread::sleep(Duration::from_millis(20));
+    }
+    reclaims(&root, false);
+    drop(disk);
+    let behind = |place: &Place| {
+        place.record.told().iter().any(|told| {
+            matches!(
+                told,
+                Told::Behind { volume, why: Some(why), .. }
+                    if volume.as_str() == "v" && why.contains("failed a sync")
+            )
+        })
+    };
+    assert!(!behind(&place), "nothing has said it yet");
+    assert!(
+        engine
+            .drop_volume_for(&VolumeName::from("v"), DropFor::Stop)
+            .is_err(),
+        "a drop for a stop is refused"
+    );
+    assert!(behind(&place), "the drop said it, with its why");
+    engine.leave_losses_untold(false);
+    let _ = engine.stop();
+}
+
+/// A frozen layer whose push has not reached its end, lost (as a push loses
+/// any layer whose failed parts' note could not be made safe): the drop for
+/// a stop is refused and keeps the volume here, never waiting for the layer
+/// to be whole (its push held at the pool meanwhile); the drop for its machine's removal gives the copy up at once
+/// and is refused, the volume behind, until the worker asks again.
+#[test]
+fn a_volume_whose_frozen_layer_is_lost_is_let_go_at_its_machines_removal() {
+    let place = Place::small();
+    place
+        .record
+        .put("v", SIZE, &[], Some("v-0"), Some("worker-0"));
+    let held = Arc::new(WritesHeld::new(place.base()));
+    held.let_go();
+    let engine = place.worker_on("worker-0", Arc::clone(&held) as Arc<dyn PoolIo>);
+    let volume = VolumeName::from("v");
+    let disk = engine.warm(&volume).expect("warm");
+    disk.write(0, &pattern(1, MIB as usize)).expect("a write");
+    disk.flush().expect("a flush");
+    settle(&engine);
+    held.hold();
+    disk.write(MIB, &pattern(2, MIB as usize)).expect("a write");
+    disk.flush().expect("a flush");
+    let since = Instant::now();
+    while held.holds() == 0 {
+        assert!(
+            since.elapsed() < Duration::from_secs(10),
+            "the push waits at the pool"
+        );
+        thread::sleep(Duration::from_millis(5));
+    }
+    engine
+        .freeze(&volume, LayerName::from("v-1"))
+        .expect("frozen, its end made safe here");
+    assert!(engine.lose_layer(&LayerName::from("v-0"), "lost for the test"));
+    drop(disk);
+    let ask = |dropping: DropFor| {
+        let engine = Arc::clone(&engine);
+        let volume = volume.clone();
+        let (done, answered) = std::sync::mpsc::channel();
+        thread::spawn(move || {
+            let _ = done.send(engine.drop_volume_for(&volume, dropping));
+        });
+        answered
+            .recv_timeout(Duration::from_secs(5))
+            .expect("the drop answers at once, waiting for no lost layer")
+    };
+    let dropped = |place: &Place| {
+        place
+            .record
+            .told()
+            .iter()
+            .any(|told| matches!(told, Told::Dropped(dropped) if *dropped == volume))
+    };
+    assert!(
+        matches!(ask(DropFor::Stop), Err(EngineError::Behind { .. })),
+        "a drop for a stop is refused"
+    );
+    assert!(engine.disk(&volume).is_some(), "the stop keeps it here");
+    // The push that loses a layer ends with it; this one, lost by the test,
+    // is let go at the pool so that it ends as the copy is given up.
+    held.let_go();
+    assert!(
+        matches!(ask(DropFor::Removal), Err(EngineError::Behind { .. })),
+        "the drop for its machine's removal is refused, the volume behind"
+    );
+    assert!(engine.disk(&volume).is_none(), "its copy is given up");
+    assert!(
+        !dropped(&place),
+        "no drop is told before the worker asks again"
+    );
+    ask(DropFor::Removal).expect("asked again, it is let go");
+    assert!(dropped(&place), "the drop asked again is told");
+    let _ = engine.stop();
+}

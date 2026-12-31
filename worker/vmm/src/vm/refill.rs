@@ -1,6 +1,6 @@
 //! What a machine can read, put back in its processors' sight once its memory
-//! was taken out of it (a capture, a start from a point, a wake, an arrival):
-//! KVM's mappings of each page the host still has, made again in the
+//! was taken out of it: KVM's mappings of each page the host still has mapped
+//! in the vmm, made again in the
 //! background by a processor of its own that the machine is never told of
 //! and that never runs (KVM_PRE_FAULT_MEMORY, Linux's api.rst 4.143), so that
 //! the machine's first touch of each page costs it no fault in KVM. Only
@@ -12,6 +12,19 @@
 //! read and its call (one slice, at most 2 MiB, later) is faulted back by
 //! the call as by any touch, which brings back a page the machine may not
 //! be using.
+//!
+//! On a host that is itself a guest (the hypervisor bit of its own CPUID)
+//! it puts nothing back after a capture: there a machine's first write to a
+//! page put back costs a flush of its processors' TLBs that the host's own
+//! hypervisor makes, several times the fault it would have taken otherwise,
+//! and more than the reads gain (puts_back_after_a_save).
+//!
+//! So it puts back only after a capture of a machine that runs on, whose
+//! pages stay mapped in the vmm while KVM's mappings of them go. After a
+//! start from a point, a wake or an arrival the vmm's mapping of the
+//! machine's memory is new, has no page in it until the machine touches one,
+//! and nothing is put back: each page costs its first touch a fault, as
+//! without a refill.
 
 use std::fs::File;
 use std::os::fd::AsRawFd;
@@ -182,6 +195,14 @@ impl Refill {
         self.shared.changed.notify_all();
     }
 
+    /// Nothing is put back until the refill is due again: a pass the hold
+    /// cut (a start's, before its first capture) is not taken up after it.
+    pub fn not_due(&self) {
+        let mut state = self.shared.state();
+        state.due = false;
+        state.epoch += 1;
+    }
+
     /// Holds the refill: returns once no call of it is under way, cutting
     /// the one under way short (it is kicked as a processor is). Nothing is
     /// put back again until [`Refill::run`].
@@ -287,6 +308,7 @@ fn drive(shared: &Shared, memory: &GuestMemoryMmap) {
             }
             state.epoch
         };
+        let (began, before) = (std::time::Instant::now(), shared.state().filled);
         match pass(shared, memory, &pagemap, epoch) {
             Passed::Whole => {
                 let mut state = shared.state();
@@ -294,6 +316,12 @@ fn drive(shared: &Shared, memory: &GuestMemoryMmap) {
                     state.due = false;
                     state.passes += 1;
                 }
+                tracing::debug!(
+                    pages = state.filled - before,
+                    took_ms = began.elapsed().as_millis(),
+                    passes = state.passes,
+                    "a pass of the refill put the machine's memory back in its processors' sight"
+                );
             }
             Passed::Cut => {}
             Passed::Failed => {
@@ -425,6 +453,40 @@ fn pre_fault(shared: &Shared, helper: &VcpuFd, gpa: u64, size: u64) -> Result<()
     Ok(())
 }
 
+/// Whether this host is itself a guest, as its own processors say (the
+/// hypervisor bit of CPUID leaf 1), read once. An arm64 host's ID registers
+/// say no such thing, and nothing is put back there yet.
+pub(crate) fn host_is_a_guest() -> bool {
+    static GUEST: OnceLock<bool> = OnceLock::new();
+    *GUEST.get_or_init(|| {
+        #[cfg(target_arch = "x86_64")]
+        {
+            let leaf = std::arch::x86_64::__cpuid(1);
+            leaf.ecx & (1 << 31) != 0
+        }
+        #[cfg(not(target_arch = "x86_64"))]
+        {
+            false
+        }
+    })
+}
+
+/// Whether a machine's memory is put back in its processors' sight after its
+/// state is taken while it runs on (a capture): not on a host that is itself
+/// a guest, where the machine's first write to each page put back costs a
+/// flush of its processors' TLBs through the host's hypervisor. A start, a
+/// wake and an arrival put back as before ([`Refill::start`]).
+pub(crate) fn puts_back_after_a_save() -> bool {
+    static SAID: std::sync::Once = std::sync::Once::new();
+    let guest = host_is_a_guest();
+    if guest {
+        SAID.call_once(|| {
+            tracing::info!("this host is itself a guest: after a capture the machine's memory is not put back in its processors' sight, as each first write to a page put back would cost a flush of its processors' TLBs through the host's own hypervisor");
+        });
+    }
+    !guest
+}
+
 #[cfg(all(test, target_arch = "x86_64"))]
 mod tests {
     use std::time::Instant;
@@ -434,6 +496,19 @@ mod tests {
     use vm_memory::{Bytes, GuestAddress};
 
     use super::*;
+
+    /// The vmm's own reading of whether its host is a guest is the kernel's:
+    /// the `hypervisor` flag of /proc/cpuinfo is that same bit.
+    #[test]
+    fn a_host_is_a_guest_as_its_kernel_says() {
+        let cpuinfo = std::fs::read_to_string("/proc/cpuinfo").expect("this host says");
+        let said = cpuinfo
+            .lines()
+            .find(|line| line.starts_with("flags"))
+            .is_some_and(|flags| flags.split_whitespace().any(|flag| flag == "hypervisor"));
+        assert_eq!(host_is_a_guest(), said);
+        assert_eq!(puts_back_after_a_save(), !said);
+    }
 
     const CODE: u64 = 0x1000;
     const DATA: u64 = 0x20_0000;

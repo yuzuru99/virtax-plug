@@ -944,6 +944,8 @@ impl ClusterSpec {
         }
 
         check_file_pools(&self.worker)?;
+        check_one_namespace(&self.worker)?;
+        check_one_worker_s_bytes(&self.worker)?;
         check_buckets(&self.worker)?;
         check_machines_block(self, &[])?;
         check_evpn(self)?;
@@ -1409,6 +1411,97 @@ pub(crate) fn check_machines_block(
         "{}, inside the machines' block {written} ({whose}): a host inside the block its machines take their addresses from is one they cannot reach. Give the cluster a block that holds no host's address ([cluster] addresses = \"…\")",
         inside.join("; ")
     )
+}
+
+/// An NVMe namespace's id as one, however it is written: in capitals or not, with dashes or without.
+fn nguid_said(nguid: &str) -> String {
+    nguid
+        .chars()
+        .filter(|c| *c != '-')
+        .map(|c| c.to_ascii_lowercase())
+        .collect()
+}
+
+/// A pool volume is one by its name in the whole cluster: every worker that names a namespace pool `NAME` names the
+/// same namespace, its id compared however it is written. A pool given two namespaces on two workers is refused,
+/// naming both: the cluster holds one volume `NAME`, so a disk one worker wrote to its namespace would be looked for
+/// in another's.
+fn check_one_namespace(workers: &[WorkerNode]) -> Result<()> {
+    let mut first: BTreeMap<&str, (&str, &str)> = BTreeMap::new();
+    let mut differs = Vec::new();
+    for node in workers {
+        for (name, pool) in &node.storage.pools {
+            let StoragePoolSpec::Namespace { nguid, .. } = pool else {
+                continue;
+            };
+            match first.get(name.as_str()) {
+                None => {
+                    first.insert(name.as_str(), (node.name.as_str(), nguid.as_str()));
+                }
+                Some((earlier, was)) if nguid_said(was) != nguid_said(nguid) => {
+                    differs.push(format!(
+                        "pool '{name}' names nguid {was} on worker '{earlier}' and nguid {nguid} on worker '{}'",
+                        node.name
+                    ));
+                }
+                Some(_) => {}
+            }
+        }
+    }
+    if differs.is_empty() {
+        return Ok(());
+    }
+    bail!(
+        "{}: the cluster holds one pool volume by each name, so a disk one worker wrote to its namespace would be looked for in another's; in a new cluster file give the pool the same nguid on every worker, or give the other a name of its own; in a cluster that already holds disks, a changed nguid or name moves where they are looked for, so stop its machines and copy their disks out before changing either",
+        differs.join("; ")
+    )
+}
+
+/// No two pool volumes of one worker are the same bytes: two that are one NVMe namespace (however its id is
+/// written) are refused unless each has stretches of its own, which the stretches' own check keeps from meeting;
+/// two that are one file are refused. Each is named with its worker: the cluster hands out the room of each apart, so
+/// the machines' disks in one would write over those in the other.
+fn check_one_worker_s_bytes(workers: &[WorkerNode]) -> Result<()> {
+    let mut clashes = Vec::new();
+    for node in workers {
+        let stretched: Vec<String> = node
+            .resolved_stretches()?
+            .into_iter()
+            .map(|stretch| stretch.pool)
+            .collect();
+        let pools: Vec<(&String, &StoragePoolSpec)> = node.storage.pools.iter().collect();
+        for (index, (name, pool)) in pools.iter().enumerate() {
+            for (other, other_pool) in &pools[index + 1..] {
+                match (pool, other_pool) {
+                    (
+                        StoragePoolSpec::Namespace { nguid, .. },
+                        StoragePoolSpec::Namespace { nguid: theirs, .. },
+                    ) if nguid_said(nguid) == nguid_said(theirs)
+                        && !(stretched.contains(name) && stretched.contains(other)) =>
+                    {
+                        clashes.push(format!(
+                            "pool volumes '{name}' and '{other}' of worker '{}' are one NVMe namespace, nguid {nguid}, so they would write over each other: give each a namespace of its own",
+                            node.name
+                        ));
+                    }
+                    (
+                        StoragePoolSpec::File { file, .. },
+                        StoragePoolSpec::File { file: theirs, .. },
+                    ) if file == theirs => {
+                        clashes.push(format!(
+                            "pool volumes '{name}' and '{other}' of worker '{}' are one file, {file}, so they would write over each other: give each a file of its own",
+                            node.name
+                        ));
+                    }
+                    _ => {}
+                }
+            }
+        }
+    }
+    if clashes.is_empty() {
+        return Ok(());
+    }
+    bail!("{}", clashes.join("; "))
 }
 
 fn check_file_pools(workers: &[WorkerNode]) -> Result<()> {

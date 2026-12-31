@@ -86,13 +86,84 @@ impl<C: Cluster, P: Processes> Hand<C, P> {
         }
         let node = self.node();
         if let Some(to) = wanted.moving.as_ref().filter(|to| **to != node) {
-            anyhow::bail!(
-                "its disks are let go here for its move to {to}, which the cluster has not called off: it starts here once it has"
-            );
+            self.call_off_cut_move(id, to).await?;
         }
         self.give_up_disks(&released).await?;
         tracing::info!(%id, disks = released.len(), "the disks the storage server here held let go are given up before the machine is started here: it opens what the cluster has of them");
         Ok(())
+    }
+
+    /// Settles the move to `to` of `id`, which has no vmm here and whose disks
+    /// are let go here for that move, by having the cluster agree that the
+    /// move is called off, as a switch cut short with its vmm still here is
+    /// ([`Self::undo_half_switch`]). Exactly one of the two is in its log
+    /// first: a switch already agreed leaves the machine on `to`, and nothing
+    /// here is given up or started; a call-off agreed first refuses every
+    /// copy of the switch after it. Ok only once the cluster has the machine
+    /// here, moving nowhere.
+    async fn call_off_cut_move(&self, id: &MachineId, to: &NodeName) -> anyhow::Result<()> {
+        let (stayed, placement) = self
+            .parts
+            .cluster
+            .decide_placing(
+                Change::Stayed {
+                    machine: id.clone(),
+                    why: format!(
+                        "its move to {to} was cut short when its worker {} restarted: it is called off, and the machine starts again on {}",
+                        self.node(),
+                        self.node()
+                    ),
+                    doing: Doing::Move,
+                    point: None,
+                },
+                id,
+            )
+            .await;
+        if let Err(refused) = &stayed {
+            tracing::info!(%id, %to, "the cluster did not take the move's call-off: {refused}; where it has the machine now decides");
+        }
+        let node = self.node();
+        match placement {
+            Some(Placement::On { on, moving })
+                if on.as_ref() == Some(&node)
+                    && moving.as_ref().is_none_or(|moving| *moving == node) =>
+            {
+                tracing::info!(%id, %to, "a move cut short with no vmm of it left here is called off: the machine starts here");
+                // The worker it was going to forgets what came of it at once,
+                // not at its next pass.
+                if let Some(mut peer) = self.parts.cluster.peer(to) {
+                    let (id, to, from) = (id.clone(), to.clone(), node.clone());
+                    tokio::spawn(async move {
+                        let forgotten = peer
+                            .forget(crate::proto::ForgetRequest {
+                                machine: id.0.clone(),
+                                from: from.0,
+                                ..Default::default()
+                            })
+                            .await;
+                        if let Err(status) = forgotten {
+                            tracing::warn!(%id, %to, "the worker its move was going to did not forget it: {}", status.message());
+                        }
+                    });
+                }
+                Ok(())
+            }
+            Some(Placement::On { on: Some(on), .. }) if on != node => anyhow::bail!(
+                "its move to {to} was agreed before it could be called off: it is on {on} now, and it is not started here"
+            ),
+            Some(Placement::On { on: Some(_), .. }) => anyhow::bail!(
+                "its disks are let go here for its move to {to}, which the cluster has not called off yet: it starts here once it has"
+            ),
+            Some(Placement::On { on: None, .. }) => {
+                anyhow::bail!("the cluster has it on no worker now: it is not started here")
+            }
+            Some(Placement::Gone) => {
+                anyhow::bail!("the cluster no longer has it: it is not started here")
+            }
+            None => anyhow::bail!(
+                "its disks are let go here for its move to {to}, and this worker does not know yet whether the cluster called the move off: it starts here once it has"
+            ),
+        }
     }
 
     /// Whether `id`, paused here, is the machine of a switch cut short: the

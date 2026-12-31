@@ -61,5 +61,8 @@ otel = [
     "dep:rustls",
 ]
 
+[dev-dependencies]
+h2 = "0.4.20"
+
 [lints]
 workspace = true

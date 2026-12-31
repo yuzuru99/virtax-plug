@@ -419,6 +419,7 @@ fn a_host_whose_firewalls_would_drop_the_single_node_is_warned_with_what_to_add(
     assert!(
         firewall_warnings(
             "ufw Status: inactive\nforward -P FORWARD ACCEPT\n",
+            &[7400],
             &spans,
             "10.64.0.0/10"
         )
@@ -426,11 +427,12 @@ fn a_host_whose_firewalls_would_drop_the_single_node_is_warned_with_what_to_add(
         "nothing is said of a host that lets it all through"
     );
     assert!(
-        firewall_warnings("ufw \nforward \n", &spans, "10.64.0.0/10").is_empty(),
+        firewall_warnings("ufw \nforward \n", &[7400], &spans, "10.64.0.0/10").is_empty(),
         "nor of one without ufw or iptables"
     );
     let warned = firewall_warnings(
         "ufw Status: active\nforward -P FORWARD DROP\n",
+        &[7400],
         &spans,
         "10.64.0.0/10",
     );
@@ -459,6 +461,7 @@ fn a_host_whose_firewalls_would_drop_the_single_node_is_warned_with_what_to_add(
     );
     let with_docker = firewall_warnings(
         "ufw Status: inactive\nforward -P FORWARD DROP\ndocker-user -N DOCKER-USER\n",
+        &[7400],
         &spans,
         "10.64.0.0/10",
     );
@@ -552,6 +555,7 @@ fn a_host_where_firewalld_runs_is_warned_with_the_firewall_cmd_lines_that_let_th
     assert!(
         firewall_warnings(
             "ufw \nforward \nfirewalld not running\n",
+            &[7400],
             &spans,
             "10.64.0.0/10"
         )
@@ -560,6 +564,7 @@ fn a_host_where_firewalld_runs_is_warned_with_the_firewall_cmd_lines_that_let_th
     );
     let warned = firewall_warnings(
         "ufw \nforward -P FORWARD ACCEPT\nfirewalld running\n",
+        &[7400],
         &spans,
         "10.64.0.0/10",
     );
@@ -692,7 +697,7 @@ fn a_forward_path_the_warning_s_two_lines_let_the_machines_through_is_said_nothi
     use crate::one_host::{firewall_warnings, forward_dropping};
     let spans = [(30000, 32767)];
     assert_eq!(forward_dropping(DOCKER_LET_THROUGH, "10.64.0.0/10"), None);
-    assert!(firewall_warnings(DOCKER_LET_THROUGH, &spans, "10.64.0.0/10").is_empty());
+    assert!(firewall_warnings(DOCKER_LET_THROUGH, &[7400], &spans, "10.64.0.0/10").is_empty());
     let in_forward = "forward -P FORWARD DROP\nforward -A FORWARD -d 10.64.0.0/10 -m conntrack --ctstate RELATED,ESTABLISHED -j ACCEPT\nforward -A FORWARD -s 10.64.0.0/10 -j ACCEPT\n";
     assert_eq!(
         forward_dropping(in_forward, "10.64.0.0/10"),
@@ -754,7 +759,7 @@ fn a_forward_path_no_rule_of_the_warning_s_shapes_lets_through_is_still_warned_o
             Some(chain),
             "{why}"
         );
-        let warned = firewall_warnings(&said, &[(30000, 32767)], "10.64.0.0/10");
+        let warned = firewall_warnings(&said, &[7400], &[(30000, 32767)], "10.64.0.0/10");
         assert!(
             warned.len() == 1
                 && warned[0].contains(&format!("iptables -I {chain} -s 10.64.0.0/10 -j ACCEPT")),
@@ -813,4 +818,156 @@ fn the_firewall_look_says_both_chains_whole() {
         "ufw Status: inactive\nfirewalld \n",
         "a host whose iptables says nothing gives no line of either chain"
     );
+}
+
+/// A single node's host is asked for the drivers a single node's worker
+/// needs, veth among them, once the run knows every node is on one host and
+/// before anything is marked or written: preflight asks before it knows.
+#[test]
+fn a_single_node_s_host_is_asked_for_veth_before_anything_is_marked_or_written() {
+    let up = include_str!("up.rs");
+    let run = &up[up.find("pub async fn run(").expect("run")..];
+    let run = &run[..run.find("\n}\n").expect("run ends")];
+    let at = |step: &str| run.find(step).unwrap_or_else(|| panic!("run takes {step}"));
+    let asked = at("single_node_drivers(");
+    assert!(at("one_host::look(") < asked);
+    assert!(asked < at("mark_single_node("));
+    assert!(asked < at("single_node_files("));
+    let check = crate::up::single_node_drivers_check();
+    assert!(
+        check.ends_with("worker_drivers \"$(uname -r)\" \"\" \"1\" || exit 1\n"),
+        "{check}"
+    );
+    assert!(check.contains("\ndrivers_lacked() {") || check.starts_with("drivers_lacked() {"));
+}
+
+/// The single node of the starter file whose control node says `lines` beside its name.
+fn control_saying(lines: &str) -> ClusterSpec {
+    ClusterSpec::parse(&SINGLE_NODE.replacen(
+        "name = \"ctl-0\"\n",
+        &format!("name = \"ctl-0\"\n{lines}"),
+        1,
+    ))
+    .expect("valid")
+}
+
+#[test]
+fn a_single_node_s_firewall_lines_name_the_ports_its_control_node_listens_on() {
+    use crate::one_host::{control_listens, firewall_warnings};
+    let host = Ipv4Addr::new(192, 0, 2, 10);
+    let both =
+        control_saying("console_listen = \"192.0.2.10:7480\"\napi_listen = \"192.0.2.10:8400\"\n");
+    let listens = control_listens(&both, host);
+    let warned = firewall_warnings(
+        "ufw Status: active\nfirewalld running\n",
+        &listens,
+        &[(30000, 32767)],
+        "10.64.0.0/10",
+    );
+    for (rule, at) in [
+        ("ufw allow 8400/tcp", 0),
+        ("ufw allow 7480/tcp", 0),
+        ("--add-port=8400/tcp", 1),
+        ("--add-port=7480/tcp", 1),
+    ] {
+        assert!(warned[at].contains(rule), "{rule}: {}", warned[at]);
+    }
+    for rule in ["ufw allow 7400/tcp", "--add-port=7400/tcp"] {
+        assert!(
+            !warned.iter().any(|said| said.contains(rule)),
+            "nothing listens on 7400 of the host here: {warned:?}"
+        );
+    }
+    assert_eq!(
+        control_listens(&control_saying("console_listen = \"0.0.0.0:7480\"\n"), host),
+        [7400, 7480],
+        "every address holds the host's; the API stays at 7400"
+    );
+    assert_eq!(
+        control_listens(
+            &control_saying(
+                "console_listen = \"127.0.0.1:7480\"\napi_listen = \"127.0.0.1:8400\"\n"
+            ),
+            host
+        ),
+        Vec::<u16>::new(),
+        "what listens on the host's loopback alone is reached by nobody from outside: no line"
+    );
+    assert_eq!(
+        control_listens(&control_saying(""), host),
+        [7400],
+        "with neither, as before: the API at the host's 7400, the console on the control node's own address"
+    );
+}
+
+/// The single node of the starter file whose control node says `lines` beside its name, with the ingress node's
+/// DNS answering on the host's address where `dns`.
+fn listening_at(lines: &str, dns: bool) -> ClusterSpec {
+    let mut file = SINGLE_NODE.replacen(
+        "name = \"ctl-0\"\n",
+        &format!("name = \"ctl-0\"\n{lines}"),
+        1,
+    );
+    if dns {
+        file = file.replacen("# dns = {", "dns = {", 1);
+    }
+    ClusterSpec::parse(&file).expect("valid")
+}
+
+fn placed(spec: &mut ClusterSpec) -> anyhow::Result<()> {
+    place(
+        spec,
+        OneHost {
+            host: Ipv4Addr::new(192, 0, 2, 10),
+            range: range("10.255.255.248/29"),
+        },
+    )
+}
+
+#[test]
+fn a_single_node_s_console_or_api_where_the_ingress_node_takes_what_arrives_is_refused() {
+    for (lines, dns, said) in [
+        (
+            "console_listen = \"192.0.2.10:443\"\n",
+            false,
+            "the console would listen at 192.0.2.10:443, on port 443 of the host's address, which the ingress node takes for itself (443/tcp, hosts)",
+        ),
+        (
+            "console_listen = \"0.0.0.0:80\"\n",
+            false,
+            "the console would listen at 0.0.0.0:80, on port 80 of the host's address, which the ingress node takes for itself (80/tcp, hosts)",
+        ),
+        (
+            "console_listen = \"192.0.2.10:53\"\n",
+            true,
+            "the console would listen at 192.0.2.10:53, on port 53 of the host's address, which the ingress node takes for itself (53/tcp, DNS)",
+        ),
+        (
+            "api_listen = \"192.0.2.10:443\"\n",
+            false,
+            "the API would listen at 192.0.2.10:443, on port 443 of the host's address, which the ingress node takes for itself (443/tcp, hosts)",
+        ),
+    ] {
+        let mut spec = listening_at(lines, dns);
+        let refused = placed(&mut spec).expect_err(lines).to_string();
+        assert!(refused.starts_with(said), "{lines}: {refused}");
+        assert!(
+            refused.contains("never be reached")
+                && refused.ends_with("_listen another port, or 127.0.0.1"),
+            "{refused}"
+        );
+        let dry = crate::up::one_target_address(&listening_at(lines, dns))
+            .expect_err("the file alone decides it, so a dry run says it too")
+            .to_string();
+        assert_eq!(dry, refused, "the dry run says it in the run's words");
+    }
+    for lines in [
+        "console_listen = \"192.0.2.10:7480\"\n",
+        "console_listen = \"127.0.0.1:443\"\napi_listen = \"127.0.0.1:80\"\n",
+        "console_listen = \"192.0.2.10:53\"\n",
+    ] {
+        placed(&mut listening_at(lines, false)).unwrap_or_else(|why| panic!("{lines}: {why:#}"));
+        crate::up::one_target_address(&listening_at(lines, false))
+            .unwrap_or_else(|why| panic!("{lines}: {why:#}"));
+    }
 }

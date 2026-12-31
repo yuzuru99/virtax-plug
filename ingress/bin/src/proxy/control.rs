@@ -372,6 +372,30 @@ mod tests {
         }
     }
 
+    /// A control node at an IPv6 address is dialled at it: the address and
+    /// its port are read apart at the last colon, as a name and its port are.
+    #[tokio::test]
+    async fn a_control_node_at_an_ipv6_address_is_dialled() {
+        // A host with no IPv6 loopback has nothing to dial at: passed over.
+        let listener = match tokio::net::TcpListener::bind(("::1", CONSOLE)).await {
+            Ok(listener) => listener,
+            Err(error)
+                if matches!(
+                    error.kind(),
+                    std::io::ErrorKind::AddrNotAvailable | std::io::ErrorKind::Unsupported
+                ) =>
+            {
+                println!("passed over: this host has no IPv6 loopback ({error})");
+                return;
+            }
+            Err(error) => panic!("binding [::1]:{CONSOLE}: {error}"),
+        };
+        let controls = Controls::new(vec![control("ctl-0", "::1")], watch::channel(None).1);
+        let _dialled = controls.dial(CONSOLE).await.expect("dialled at [::1]");
+        let (_, peer) = listener.accept().await.unwrap();
+        assert_eq!(peer.ip().to_string(), "::1");
+    }
+
     /// An address this host does not have, as a translated one, is said and
     /// let go: the connection is carried, from whatever the host picks.
     #[tokio::test]

@@ -39,6 +39,8 @@ mod ingress_answers_tests;
 mod issuer;
 #[cfg(test)]
 mod join_tests;
+#[cfg(all(test, unix))]
+mod keep_modes_tests;
 #[cfg(test)]
 mod kernels_tests;
 #[cfg(test)]
@@ -62,6 +64,8 @@ mod one_host;
 mod one_host_tests;
 #[cfg(test)]
 mod pi_shape_tests;
+#[cfg(test)]
+mod put_away_wait_tests;
 #[cfg(test)]
 mod reconcile_tests;
 #[cfg(test)]

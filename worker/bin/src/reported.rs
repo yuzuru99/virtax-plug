@@ -376,6 +376,7 @@ mod tests {
             point: "p1".into(),
             machine: "m1".into(),
             taken: crate::state::Taken {
+                of: None,
                 on: "worker-0".into(),
                 state: crate::state::Saved(Vec::new()),
                 memory: Vec::new(),
@@ -431,6 +432,7 @@ mod tests {
             point: "m.sleep".into(),
             machine: "m".into(),
             taken: crate::state::Taken {
+                of: None,
                 on: "worker-0".into(),
                 state: crate::state::Saved(Vec::new()),
                 memory: Vec::new(),

@@ -548,7 +548,7 @@ fn run_service_convergence_at(
     }
 
     let script = format!(
-        "set -euo pipefail\nrole='{role}'\ndrained={}\nvmm_changed={}\nrestart_control=0\nrestart_console=0\nrestart_storage=0\nrestart_worker=0\nrestart_ingress=0\nrestart_speaker=0\nendpoint_root='{}'\nspeaker_unit_new={}\ndaemon_reload={}\nprograms_down=0\nsay() {{ echo \"said: $*\" >> {}; }}\nworker_holds() {{ printf '{}'; }}\n{}\n{}\n{}\n{}\n{}",
+        "set -euo pipefail\nrole='{role}'\ndrained={}\nvmm_changed={}\nrestart_control=0\nrestart_console=0\nrestart_storage=0\nrestart_worker=0\nrestart_ingress=0\nrestart_speaker=0\nendpoint_root='{}'\nspeaker_unit_new={}\ndaemon_reload={}\nprograms_down=0\nsay() {{ echo \"said: $*\" >> {}; }}\nworker_holds() {{ printf '{}'; }}\nkeep_to_root() {{ :; }}\n{}\n{}\n{}\n{}\n{}",
         usize::from(drained),
         usize::from(vmm_changed),
         speaker
@@ -1223,6 +1223,10 @@ fn what_a_worker_holds_is_read_only_when_it_says_all_three() {
     );
 }
 
+#[cfg_attr(
+    windows,
+    ignore = "a Linux host's own script, run here by sh against stand-ins for its commands"
+)]
 #[test]
 fn a_host_without_a_worker_unit_is_never_read_as_holding_nothing() {
     let dir = TempDir::new().expect("temp dir");

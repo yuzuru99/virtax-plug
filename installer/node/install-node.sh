@@ -660,6 +660,7 @@ write_record() {
     done <"$lines"
     mkdir -p "$(dirname "$record")"
     { printf '%s\n' "$version"; cat "$lines"; } >"$record.new"
+    chmod 0600 "$record.new"
     sync "$record.new"
     mv -f "$record.new" "$record"
     sync "$(dirname "$record")"
@@ -973,12 +974,12 @@ ensure_single_node() {
         # Made by another program: made again in place by the release's, which keeps what is there, so that nothing
         # of the nodes' network is taken from under them.
         systemctl reload virtax-single-node.service
-        put_text "$record" 0644 "$applied"$'\n'"$program"$'\n'
+        put_text "$record" 0600 "$applied"$'\n'"$program"$'\n'
         say "the single node's network is made again by the release's program"
         return 0
     fi
     systemctl restart virtax-single-node.service
-    put_text "$record" 0644 "$applied"$'\n'"$program"$'\n'
+    put_text "$record" 0600 "$applied"$'\n'"$program"$'\n'
     say "the single node's network is made"
 }
 
@@ -1252,6 +1253,7 @@ dummy:DUMMY:the device its machines' gateway is on
 geneve:GENEVE:the tunnel between the workers
 tun:TUN:a machine's network card
 vhost_net:VHOST_NET:the kernel's side of a machine's network card
+nf_conntrack_netlink:NF_CT_NETLINK:forgetting the host's tracking of a machine's connections when its address goes to another machine
 nf_tables:NF_TABLES:the machines' way out
 nft_chain_nat:NFT_NAT:the machines' way out
 nft_masq:NFT_MASQ:the machines' way out
@@ -1835,14 +1837,18 @@ endpoint_reached() {
 # The kinds of card a link may be, as `ip -d -j link` names a card's kind: none, a plain card. A test gives its own.
 endpoint_kinds=${endpoint_kinds:-}
 
-# What of the host's own goes by the card LINK, one a line: every route by it, IPv4 or IPv6, but the link's own
-# link-local ones and the speaker's own (its protocol, 158).
+# What of the host's own goes by the card LINK, one a line: every route one of whose ways is by it, IPv4 or IPv6, but
+# the link's own link-local ones and the speaker's own (its protocol, 158). Each route is read on one line with all its
+# next hops (-o), so that a route the speaker put on several links is left out whole, and none of its next hops is
+# taken for a route of the host's; and all routes are read, not those `dev` gives, which some kernels give without a
+# route whose next hops are on several cards.
 endpoint_routes() {
     {
-        ip -4 route show table all dev "$1"
-        ip -6 route show table all dev "$1"
-    } 2>/dev/null | grep -v -e ' proto 158' -e '^fe80::/64 ' -e '^local fe80:' -e '^multicast ff00::/8 ' -e '^anycast fe80:' |
-        grep . || true
+        ip -o -4 route show table all
+        ip -o -6 route show table all
+    } 2>/dev/null | sed 's/$/ /' | grep -F -e " dev $1 " |
+        grep -v -e ' proto 158 ' -e '^fe80::/64 ' -e '^local fe80:' -e '^multicast ff00::/8 ' -e '^anycast fe80:' |
+        sed 's/ *\\\t */ /g; s/  *$//' || true
 }
 
 # How systemd-networkd stands to the card LINK when it configures it now, as networkd's own record of the card says it;
@@ -2131,6 +2137,7 @@ Type=simple
 OOMScoreAdjust=-900
 Environment=VIRTAX_LOG=info
 ExecStart=$program speaker --config $config
+UMask=0077
 Restart=on-failure
 RestartSec=2s
 
@@ -2353,8 +2360,53 @@ ensure_forwarding() {
     say "this host did not forward packets: forwarding turned on (net.ipv4.ip_forward = 1), and kept across a restart by ${file#"$forward_root"}"
 }
 
+# Makes what virtax keeps on this host root's alone (worker/storage/server.ts), at every run and before any unit is
+# started, whatever modes it finds there: KEEP and, on a worker, the ways through it to each host service's own
+# directory are passed through and never listed (0711), since a host service's own user reaches its directory there;
+# every other name in KEEP and in KEEP/services, and every name under RUN (the programs' runtime directories, the
+# worker's control socket's, what vmms kept their assets in), have no bit for anyone but root. Not recursive: a
+# directory nobody else may enter closes all below it at once, so no store is walked, and what the programs running make there afterwards is closed whatever its own mode. A worker (WORKER 1) has
+# the ways to its host services made here, before it starts under its unit's umask. systemd sets the units' own
+# directories so again at each start.
+keep_to_root() {
+    local keep=$1 run=$2 worker=$3 entry why
+    if [ "$worker" -eq 1 ] && ! why=$(mkdir -p "$keep/services/host" 2>&1); then
+        say "$keep/services/host could not be made: $why; the worker makes it at its start"
+    fi
+    close_to_others 0711 "$keep"
+    for entry in "$keep"/* "$keep"/.[!.]*; do
+        [ -e "$entry" ] || continue
+        case "${entry##*/}" in
+        services) close_to_others 0711 "$entry" ;;
+        *) close_to_others go-rwx "$entry" ;;
+        esac
+    done
+    for entry in "$keep"/services/* "$keep"/services/.[!.]*; do
+        [ -e "$entry" ] || continue
+        case "${entry##*/}" in
+        host) close_to_others 0711 "$entry" ;;
+        *) close_to_others go-rwx "$entry" ;;
+        esac
+    done
+    [ ! -d "$run" ] || close_to_others 0711 "$run"
+    for entry in "$run"/* "$run"/.[!.]*; do
+        [ -e "$entry" ] || continue
+        close_to_others go-rwx "$entry"
+    done
+}
+
+# Gives PATH the mode MODE, as keep_to_root closes it; a path that refuses it (a keep on a file system without modes,
+# an export that squashes root) is said, and the run goes on: a node that ran the day before is never stopped for it.
+close_to_others() {
+    local mode=$1 path=$2 why
+    if ! why=$(chmod "$mode" "$path" 2>&1); then
+        say "$path could not be closed to other users of this host: ${why:-chmod refused it}; what virtax keeps there can be read by them"
+    fi
+}
+
 mkdir -p /etc/virtax /var/lib/virtax /usr/share/virtax
 chmod 0700 /etc/virtax
+keep_to_root /var/lib/virtax /run/virtax "$([ "$role" = worker ] && echo 1 || echo 0)"
 
 ensure_packages
 if [ "$role" = "worker" ] && [ "$kernel_checked" -eq 0 ]; then
@@ -2556,3 +2608,7 @@ ingress)
     ensure_service virtax-ingress.service "$restart_ingress"
     ;;
 esac
+
+# What this run made in the keep as it went, a release's record and the host module's sources among them, is closed
+# as what was there before it: the same pass, again, not recursive.
+keep_to_root /var/lib/virtax /run/virtax "$([ "$role" = worker ] && echo 1 || echo 0)"

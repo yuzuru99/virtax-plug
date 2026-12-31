@@ -506,6 +506,7 @@ pub(crate) fn write(
                 credentials.as_ref(),
                 &reach,
                 *architecture,
+                path.parent().unwrap_or(path),
                 unpacked_most(*size, least),
                 &mut kept,
             )?;

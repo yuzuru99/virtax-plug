@@ -132,7 +132,7 @@ class BlockDevice:
 
     disk: DiskId | str
     name: str | None = None
-    """None only in what a caller gives add_device, which gives it the next free name."""
+    """None gives it the next free name of its kind: in add_device, and where a machine is made."""
     mount_at: str | None = None
     """Where the disk's file system is mounted inside the machine; only for an oci machine."""
 
@@ -143,7 +143,7 @@ class NetDevice:
 
     network: NetworkId | str
     name: str | None = None
-    """None only in what a caller gives add_device, which gives it the next free name."""
+    """None gives it the next free name of its kind: in add_device, and where a machine is made."""
     address: MachineAddress | str | None = None
     """The address the net has; one that no other net of the network's scope has is picked when none is given. A given
     one is an address of the network's range, or of the range every net's address is picked from when the network has

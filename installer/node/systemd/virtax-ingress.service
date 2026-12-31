@@ -10,6 +10,8 @@ Type=simple
 Environment=VIRTAX_LOG=info
 EnvironmentFile=-/etc/virtax/ingress.env
 StateDirectory=virtax/ingress
+StateDirectoryMode=0700
+UMask=0077
 ExecStart=/usr/local/bin/virtax-ingress --config /etc/virtax/ingress.toml $VIRTAX_INGRESS_ARGS
 Restart=on-failure
 RestartSec=2s

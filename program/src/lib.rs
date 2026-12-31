@@ -68,14 +68,20 @@ impl From<virtax_guest_program::Error> for Error {
     }
 }
 
-#[cfg(unix)]
+/// The stop a process is told by its signals, or by its own cancel: either
+/// way the reading on of let-go bodies ends with it ([`passed::end_reading`]),
+/// so that serving ends without waiting for the input of calls already over.
 pub fn stop_on_signals() -> Result<CancellationToken, Error> {
-    Ok(virtax_guest_program::stop_on_signals()?)
-}
-
-#[cfg(windows)]
-pub fn stop_on_signals() -> Result<CancellationToken, Error> {
-    windows::stop_on_signals().map_err(Error::Signals)
+    #[cfg(unix)]
+    let stop = virtax_guest_program::stop_on_signals()?;
+    #[cfg(windows)]
+    let stop = windows::stop_on_signals().map_err(Error::Signals)?;
+    let stopped = stop.clone();
+    tokio::spawn(async move {
+        stopped.cancelled().await;
+        passed::end_reading();
+    });
+    Ok(stop)
 }
 
 pub async fn serve_tcp(

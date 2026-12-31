@@ -229,7 +229,24 @@ impl Processes for Program {
     }
 
     fn spawn(&self, socket: &Path) -> anyhow::Result<()> {
-        let log = std::fs::File::create(log_of(socket))?;
+        let log = {
+            use std::os::unix::fs::OpenOptionsExt;
+            // One left at its name is let go first, and a new one made: a
+            // descriptor opened on the one left sees nothing of this vmm's.
+            let log = log_of(socket);
+            match std::fs::remove_file(&log) {
+                Err(error) if error.kind() != std::io::ErrorKind::NotFound => {
+                    return Err(error.into());
+                }
+                _ => {}
+            }
+            std::fs::OpenOptions::new()
+                .write(true)
+                .create_new(true)
+                .mode(0o600)
+                .custom_flags(libc::O_NOFOLLOW)
+                .open(&log)?
+        };
         let mut command = tokio::process::Command::new(&self.program);
         command
             .arg("--orders")
@@ -766,6 +783,59 @@ mod tests {
         .expect("the program");
         std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o755)).expect("runs");
         program
+    }
+
+    /// The log of a vmm this worker starts is read and written by its
+    /// owner alone, the worker's: it carries what the vmm and its machine
+    /// said.
+    #[tokio::test]
+    async fn the_log_of_a_vmm_this_worker_starts_is_its_owner_s_alone() {
+        use std::os::unix::fs::PermissionsExt;
+        let vmms = tempfile::tempdir().expect("a directory");
+        let socket = vmms.path().join("vmm.logged.sock");
+        let program = Program {
+            program: PathBuf::from("/bin/true"),
+            blocks: PathBuf::from("/nonexistent/blocks"),
+            assets: None,
+        };
+        program.spawn(&socket).expect("started");
+        let mode = std::fs::metadata(log_of(&socket))
+            .expect("its log")
+            .permissions()
+            .mode()
+            & 0o7777;
+        assert_eq!(mode, 0o600);
+    }
+
+    /// A log left at the vmm's name by one before, of any mode, is its
+    /// owner's alone once this worker starts a vmm there.
+    #[tokio::test]
+    async fn a_log_left_where_this_worker_starts_a_vmm_is_its_owner_s_alone() {
+        use std::os::unix::fs::PermissionsExt;
+        let vmms = tempfile::tempdir().expect("a directory");
+        let socket = vmms.path().join("vmm.again.sock");
+        std::fs::write(log_of(&socket), b"what one before said").expect("a log left");
+        std::fs::set_permissions(log_of(&socket), std::fs::Permissions::from_mode(0o644))
+            .expect("0644");
+        let mut held = std::fs::File::open(log_of(&socket)).expect("held open");
+        let program = Program {
+            program: PathBuf::from("/bin/true"),
+            blocks: PathBuf::from("/nonexistent/blocks"),
+            assets: None,
+        };
+        program.spawn(&socket).expect("started");
+        let mode = std::fs::metadata(log_of(&socket))
+            .expect("its log")
+            .permissions()
+            .mode()
+            & 0o7777;
+        assert_eq!(mode, 0o600);
+        let mut seen = Vec::new();
+        std::io::Read::read_to_end(&mut held, &mut seen).expect("read");
+        assert_eq!(
+            seen, b"what one before said",
+            "a descriptor opened on the log left sees nothing of this vmm's"
+        );
     }
 
     #[tokio::test]

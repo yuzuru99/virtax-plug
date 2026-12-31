@@ -9,6 +9,7 @@ OOMScoreAdjust=-900
 Type=simple
 Environment=VIRTAX_LOG=info
 EnvironmentFile=/etc/virtax/console.env
+UMask=0077
 ExecStart=/usr/local/bin/virtax-console --listen ${VIRTAX_CONSOLE_LISTEN} --control ${VIRTAX_CONSOLE_CONTROL} --config /etc/virtax/control.toml
 Restart=on-failure
 RestartSec=2s

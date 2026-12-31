@@ -451,6 +451,36 @@ async fn a_machine_is_prepared_over_the_assets_this_worker_kept_under_the_name_i
     );
 }
 
+#[tokio::test]
+async fn a_machine_not_prepared_leaves_the_vmm_s_telemetry_naming_no_machine() {
+    let two = two();
+    let cache = tempfile::tempdir().expect("a directory");
+    let storage = Storage::new(
+        &cache.path().join("no-storage.sock"),
+        tokio::runtime::Handle::current(),
+    );
+    let sink = virtax_program::telemetry::VmmSink::default();
+    let orders = Orders::with_telemetry(
+        storage,
+        cache.path().to_path_buf(),
+        CancellationToken::new(),
+        Some(sink.clone()),
+    );
+    orders
+        .prepare(Request::new(preparing(&two.second, None)))
+        .await
+        .expect_err("plain memory cannot be prepared");
+    assert!(
+        spare(&orders).await,
+        "nothing is held after the machine is not prepared"
+    );
+    assert_eq!(
+        sink.machine(),
+        None,
+        "the spare vmm's telemetry names no machine"
+    );
+}
+
 /// What `end` does while it lets go of a machine's disks: it holds what the
 /// vmm holds and waits, from a thread of its own, for an answer that only the
 /// runtime's I/O brings. An order that looks at the vmm meanwhile must not
@@ -1168,4 +1198,30 @@ async fn a_vmm_built_ahead_restores_a_state_only_over_the_assets_it_names() {
     let wrong = super::restored_over("not a name", Some(&prepared_on))
         .expect_err("a state naming its assets wrongly is not restored");
     assert_eq!(wrong.code(), tonic::Code::InvalidArgument);
+}
+
+/// A start or a restore that fails for a register this host does not take
+/// says so with the register named (NotTaken), under whatever context it
+/// gathered on its way; any other still cannot start.
+#[test]
+fn a_register_this_host_does_not_take_is_said_as_such_and_any_other_failure_cannot_start() {
+    let refused =
+        anyhow::Error::new(crate::vm::NotTaken(String::from("MSR 0x3a"))).context("processor 0");
+    let status = super::not_started(&refused);
+    let not = virtax_program::failure_detail::<proto::NotTaken>(&status, "virtax.vmm.NotTaken")
+        .expect("named as a register not taken");
+    assert_eq!(not.register, "MSR 0x3a");
+    assert!(
+        status
+            .message()
+            .contains("this host does not take the machine's MSR 0x3a")
+    );
+    let other = super::not_started(&anyhow::anyhow!("no room"));
+    assert!(
+        virtax_program::failure_detail::<virtax_machine::proto::CannotStart>(
+            &other,
+            "virtax.machine.CannotStart"
+        )
+        .is_some()
+    );
 }

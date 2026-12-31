@@ -1,3 +1,4 @@
+mod awake;
 mod blocks;
 pub use virtax_bucket as bucket;
 pub mod config;
@@ -9,6 +10,7 @@ pub mod memory;
 mod metered;
 mod orders;
 mod pools;
+pub mod private;
 /// The vhost-user block server, for the vmm's tests to serve a volume as the
 /// storage server does.
 #[doc(hidden)]
@@ -342,6 +344,40 @@ pub async fn serve(
     sockets: &Sockets,
     stop: CancellationToken,
 ) -> Result<(), Error> {
+    // What this server keeps of machines on the host's disk is root's alone:
+    // its roots private at once (nothing under them reached by another user,
+    // whatever an older build made), and every file an older build left
+    // made private too, once, in the background.
+    {
+        let vhost = vhost_directory(&sockets.blocks);
+        let files: Vec<&std::path::Path> = config
+            .pools
+            .values()
+            .filter_map(|pool| match pool {
+                config::PoolSource::File { path, .. } => Some(path.as_path()),
+                _ => None,
+            })
+            .collect();
+        let mut roots: Vec<&std::path::Path> = vec![config.local.as_path(), vhost.as_path()];
+        roots.extend(files);
+        for root in &roots {
+            for (dir, owner, mode) in private::writable_above(root) {
+                tracing::warn!(root = %root.display(), dir = %dir.display(), owner, mode = format!("{mode:o}"), "a directory above a root of the local store can be changed by a user who is not root: that user can put another in the root's place, so the store is not private to root");
+            }
+        }
+        for open in private::roots(&roots) {
+            tracing::error!(root = %open.root.display(), mode = format!("{:o}", open.mode), error = %open.error, "a root of the local store at {} can be read by other users of this host and could not be made private: it is served as before", open.root.display());
+        }
+        if !private::done(&config.local) {
+            let local = config.local.clone();
+            let _ = std::thread::Builder::new()
+                .name("virtax-private".to_owned())
+                .spawn(move || match private::every_file(&local) {
+                    Ok(changed) => tracing::info!(changed, local = %local.display(), "every file of the local store an older build left is private to root"),
+                    Err(error) => tracing::warn!(%error, local = %local.display(), "the files of the local store an older build left were not all made private; its root is, so no other user reaches them, and it is tried again at the next start"),
+                });
+        }
+    }
     let link = link::Link::new();
     let (identity, came) = identity::Identity::open(&config.local).map_err(Error::Store)?;
     let identity = Arc::new(identity);
@@ -366,7 +402,12 @@ pub async fn serve(
         ),
     }
     link.keep_identity(identity.clone());
-    let pools = pools::open(&config.pools)?;
+    // Held while the server serves: the pools reached through a target keep
+    // the host's processors out of deep idle until their volumes are closed.
+    let pools::Opened {
+        pools,
+        awake: _kept_awake,
+    } = pools::open(&config.pools, &awake::Awake::new())?;
     tokio::spawn(sizes(pools.clone(), link.clone(), stop.clone()));
     let counted_pools = pools.clone();
     let engine = engine::Engine::new(engine::EngineConfig {

@@ -631,6 +631,11 @@ impl m::machine_server::Machine for Fake {
         &self,
         request: Request<tonic::Streaming<m::ConsoleRequest>>,
     ) -> Result<Response<BoxStream<m::Chunk>>, Status> {
+        if lock(&self.state.held_open).contains("Machine.Console") {
+            return Ok(Response::new(
+                self.held("Machine.Console", request.into_inner()),
+            ));
+        }
         let mut incoming = request.into_inner();
         while let Some(message) = incoming.message().await? {
             self.state.asked("Machine.Console", &message)?;
@@ -1039,6 +1044,11 @@ impl i::inside_server::Inside for Fake {
         &self,
         request: Request<tonic::Streaming<i::CallRequest>>,
     ) -> Result<Response<BoxStream<i::Chunk>>, Status> {
+        if lock(&self.state.held_open).contains("Inside.Call") {
+            return Ok(Response::new(
+                self.held("Inside.Call", request.into_inner()),
+            ));
+        }
         let mut incoming = request.into_inner();
         while let Some(message) = incoming.message().await? {
             self.state.asked("Inside.Call", &message)?;

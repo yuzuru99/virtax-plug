@@ -1582,7 +1582,8 @@ impl Built {
         let reporting = shape.reporting;
         let kernel = matches!(fittings.boot, crate::fitting::Boot::Kernel { .. });
         if how == How::Restored && kernel && comeback::resumed(&guest)? {
-            arch::tell_module(&vm).context("cannot tell the machine it was moved")?;
+            arch::tell_module_once(&vm, vcpus.first())
+                .context("cannot tell the machine it was moved")?;
         }
         if matches!(wanted, Wanted::Pause) {
             maker.joins.hold();
@@ -1620,12 +1621,26 @@ impl Built {
             ),
             false => refill::Refill::idle(helper),
         });
+        // A machine carried on is told before any of its processors runs, and
+        // one whose guest module takes the new randomness itself runs its
+        // first processor alone until it has: no other draws a number of the
+        // point's meanwhile.
+        if how == How::Carried {
+            if kernel && comeback::knows(&guest, comeback::KNOWS_RESEEDS)? {
+                gate.first_alone();
+                hotplug.until_taken(Arc::clone(&gate));
+            }
+            arch::tell(
+                &vm,
+                &hotplug,
+                &fittings.boot,
+                comeback::known(&guest)?,
+                vcpus.first(),
+            )
+            .context("cannot tell the machine it was carried on")?;
+        }
         let processors = Processors::start(gate, vcpus, buses.clone(), endings)?;
         steps.mark("started");
-        if how == How::Carried {
-            arch::tell(&vm, &hotplug, &fittings.boot, comeback::known(&guest)?)
-                .context("cannot tell the machine it was carried on")?;
-        }
         if how != How::Booted {
             let mut changed: Vec<usize> = lock(&root)
                 .stale()
@@ -1731,6 +1746,12 @@ impl Built {
 /// A machine built with all but its state, held until it is restored: what a
 /// vmm keeps for a machine on its way to it.
 pub struct Prepared(Built);
+
+/// A register of a machine's state that this host's KVM does not take, named:
+/// no state of the machine runs on this host as it is.
+#[derive(Debug, thiserror::Error)]
+#[error("this host does not take the machine's {0}")]
+pub struct NotTaken(pub String);
 
 /// Why a prepared machine was not restored.
 pub enum NotRestored {
@@ -2145,7 +2166,8 @@ impl Vm {
 
     fn tell_resumed(&self) -> anyhow::Result<()> {
         if comeback::resumed(&self.maker.guest)? {
-            arch::tell_module(&self.vm).context("cannot tell the machine it was resumed")?;
+            self.with_clocks(|vm, vcpus, _| arch::tell_module_once(vm, vcpus.first().copied()))
+                .context("cannot tell the machine it was resumed")?;
         }
         Ok(())
     }
@@ -2169,9 +2191,17 @@ impl Vm {
         let serial = lock(&self.serial);
         // Once its state is taken the machine's memory may be taken out of its
         // processors' sight (a capture's write-protect): it is put back once
-        // the machine runs again.
+        // the machine runs again, but on a host that is itself a guest, where
+        // each page put back costs the machine's first write to it a flush
+        // of its processors' TLBs through the host's own hypervisor, more
+        // than the read it saves (refill::puts_back_after_a_save).
+        // A start's pass the capture's hold cut is not taken up after it
+        // there either: it would put back after the capture all the same.
         if let Some(refill) = &self.refill {
-            refill.due();
+            match refill::puts_back_after_a_save() {
+                true => refill.due(),
+                false => refill.not_due(),
+            }
         }
         // A state taken while the machine is held still carries its clocks as
         // they were at the hold, not as they ran on since: so a machine paused

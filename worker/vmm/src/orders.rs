@@ -335,6 +335,23 @@ fn blocks_lost(lost: &[String]) -> Status {
     ))
 }
 
+/// A start or a restore that failed: one for a register this host does not
+/// take says so (NotTaken), as no state of the machine runs here; any other
+/// cannot start, in the error's words.
+fn not_started(error: &anyhow::Error) -> Status {
+    match error.downcast_ref::<crate::vm::NotTaken>() {
+        Some(not) => failure(
+            Code::FailedPrecondition,
+            format!("{error:#}"),
+            "virtax.vmm.NotTaken",
+            &proto::NotTaken {
+                register: not.0.clone(),
+            },
+        ),
+        None => cannot_start(format!("{error:#}")),
+    }
+}
+
 fn cannot_start(why: String) -> Status {
     failure(
         Code::Unavailable,
@@ -880,9 +897,12 @@ impl Shared {
         saved: &[u8],
         paused: bool,
     ) -> Result<(), Status> {
-        let Some((prepared, ended)) = held.prepared.take() else {
+        if held.prepared.is_none() {
             return Err(wrong_phase(held.phase));
-        };
+        }
+        // The machine built ahead is taken out only for a state that is read
+        // and carried over its assets: one refused before keeps it for
+        // another try.
         let decoding = std::time::Instant::now();
         let state = crate::saved::decode(saved)
             .map_err(|error| cannot_start(format!("the state cannot be read: {error}")))?;
@@ -891,17 +911,17 @@ impl Shared {
             bytes = saved.len(),
             "the machine's state is read"
         );
-        if let Err(refused) = restored_over(&state.assets, held.assets.as_ref().map(Shown::name)) {
-            held.prepared = Some((prepared, ended));
-            return Err(refused);
-        }
+        restored_over(&state.assets, held.assets.as_ref().map(Shown::name))?;
+        let Some((prepared, ended)) = held.prepared.take() else {
+            return Err(wrong_phase(held.phase));
+        };
         match prepared.restore(&state, paused) {
             Ok(vm) => {
                 self.install(held, vm, ended);
                 Ok(())
             }
             Err(NotRestored::NotAsBuilt(shape)) => Err(not_as_built(&shape)),
-            Err(NotRestored::Failed(error)) => Err(cannot_start(format!("{error:#}"))),
+            Err(NotRestored::Failed(error)) => Err(not_started(&error)),
         }
     }
 
@@ -1335,7 +1355,7 @@ impl vmm_server::Vmm for Orders {
             let state = held.fittings.state.take();
             if let Err(error) = shared.boot(held, state.as_ref(), paused) {
                 held.fittings.state = state;
-                return Err(cannot_start(format!("{error:#}")));
+                return Err(not_started(&error));
             }
             held.phase = if paused {
                 Phase::Paused
@@ -1400,6 +1420,9 @@ impl vmm_server::Vmm for Orders {
             }
             if let Err(error) = shared.prepare(held, shape) {
                 *holding = Holding::Spare;
+                if let Some(sink) = &shared.telemetry {
+                    sink.set_machine(None);
+                }
                 shared.publish(&holding);
                 return Err(cannot_start(format!("{error:#}")));
             }

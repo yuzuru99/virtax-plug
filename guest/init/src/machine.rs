@@ -888,6 +888,34 @@ impl Drop for Staged {
     }
 }
 
+/// The longest name a Linux file system takes, in bytes.
+pub(crate) const NAME_MAX: usize = 255;
+
+/// The name `name` is staged under by init of process `pid`, beside it:
+/// `.<name>.virtax-<pid>`, or, where that is longer than a name may be,
+/// `.<the SHA-256 of name, in hex>.virtax-<pid>`, found again from the name
+/// alone ([`crate::told`]'s `staged_for`). Never longer than [`NAME_MAX`].
+pub(crate) fn staged_name(name: &[u8], pid: u32) -> Vec<u8> {
+    let suffix = format!(".virtax-{pid}");
+    let mut staged = b".".to_vec();
+    match 1 + name.len() + suffix.len() <= NAME_MAX {
+        true => staged.extend_from_slice(name),
+        false => staged.extend_from_slice(staged_digest(name).as_bytes()),
+    }
+    staged.extend_from_slice(suffix.as_bytes());
+    staged
+}
+
+/// What a name too long to stage as it is is staged under: its SHA-256, in
+/// hex.
+pub(crate) fn staged_digest(name: &[u8]) -> String {
+    use sha2::Digest as _;
+    sha2::Sha256::digest(name)
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect()
+}
+
 fn not_written(file: &virtax_init_proto::init::File, error: &io::Error) -> io::Error {
     io::Error::new(
         error.kind(),
@@ -942,9 +970,7 @@ fn stage_file_whole(
     let directory = crate::way::directory(&top, parent)?;
     refuse(&directory, name)?;
     let mode = file.mode.unwrap_or(0o644);
-    let mut staged = b".".to_vec();
-    staged.extend_from_slice(name);
-    staged.extend_from_slice(format!(".virtax-{}", std::process::id()).as_bytes());
+    let staged = staged_name(name, std::process::id());
     let _ = nix::unistd::unlinkat(
         &directory,
         staged.as_slice(),

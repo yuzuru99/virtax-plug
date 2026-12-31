@@ -477,7 +477,7 @@ async fn reaches_init_through_the_worker_the_machine_is_on() {
         .read_dir("/notes")
         .await
         .unwrap()
-        .map(|entry| entry.file_name())
+        .map(|entry| entry.file_name().to_string_lossy().into_owned())
         .collect();
     assert_eq!(listed, ["hello.txt"]);
     assert!(sftp.metadata("/nothing-here").await.is_err());

@@ -62,6 +62,10 @@ pub struct Hotplug {
     replacing: Mutex<HashMap<usize, Replacement>>,
     /// Whether the machine is ending: no unplug waits any longer.
     stopping: AtomicBool,
+    /// The processors held back until the machine's guest says, by writing
+    /// the generation's bit to EVENTS, that it has taken the new randomness
+    /// of a carry: let go at that word.
+    taking: Mutex<Option<Arc<super::vcpu::Gate>>>,
 }
 
 /// The slot a device goes in at, and the device, once the one it replaces
@@ -92,6 +96,7 @@ impl Hotplug {
             late: std::sync::OnceLock::new(),
             replacing: Mutex::new(HashMap::new()),
             stopping: AtomicBool::new(false),
+            taking: Mutex::new(None),
             #[cfg(test)]
             refusing: std::sync::atomic::AtomicBool::new(false),
         }
@@ -112,8 +117,29 @@ impl Hotplug {
             late: std::sync::OnceLock::new(),
             replacing: Mutex::new(HashMap::new()),
             stopping: AtomicBool::new(false),
+            taking: Mutex::new(None),
             #[cfg(test)]
             refusing: std::sync::atomic::AtomicBool::new(false),
+        }
+    }
+
+    /// Lets every processor of `gate` run once the guest says it has taken
+    /// its new randomness.
+    pub fn until_taken(&self, gate: Arc<super::vcpu::Gate>) {
+        *lock(&self.taking) = Some(gate);
+    }
+
+    /// The guest says it has taken the new randomness of its carry.
+    fn taken(&self) {
+        let Some(gate) = lock(&self.taking).take() else {
+            return;
+        };
+        match gate.all_may_run() {
+            Some(alone) => tracing::info!(
+                alone_us = alone.as_micros(),
+                "the machine's guest took its new randomness: its other processors run"
+            ),
+            None => tracing::info!("the machine's guest took its new randomness"),
         }
     }
 
@@ -399,12 +425,16 @@ impl Device for Registers {
     }
 
     fn write(&mut self, offset: u64, data: &[u8]) {
-        if offset == EJECTED {
-            let mut bytes = [0; 4];
-            for (slot, byte) in bytes.iter_mut().zip(data) {
-                *slot = *byte;
-            }
-            self.0.ejected(u32::from_le_bytes(bytes));
+        let mut bytes = [0; 4];
+        for (slot, byte) in bytes.iter_mut().zip(data) {
+            *slot = *byte;
+        }
+        let value = u32::from_le_bytes(bytes);
+        match offset {
+            EJECTED => self.0.ejected(value),
+            // The guest's word that it took the new randomness of a carry.
+            EVENTS if value & Event::Generation as u32 != 0 => self.0.taken(),
+            _ => {}
         }
     }
 }

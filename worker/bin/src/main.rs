@@ -8,6 +8,7 @@ mod dns;
 mod ending;
 mod fits;
 mod gic;
+mod hibernated;
 mod inside;
 mod link;
 #[cfg(test)]
@@ -687,6 +688,9 @@ fn refused(error: impl std::fmt::Display) -> ExitCode {
 }
 
 async fn storage_server(flags: StorageFlags) -> ExitCode {
+    // What the storage server makes on the host's disk is root's alone,
+    // before it opens or makes anything.
+    virtax_storage::private::from_now_on();
     let config = match virtax_storage::Config::load(&flags.config) {
         Ok(config) => config,
         Err(error) => return refused(anyhow::Error::from(error)),
@@ -826,6 +830,8 @@ fn network(
         largest_segments: Vec::new(),
         endpoint: endpoint.map(fabric_endpoint).transpose()?,
         single_node: flags.single_node_pins.clone(),
+        owners: Some(flags.held.with_file_name("owners")),
+        single_node_ingress: false,
     })?)
 }
 

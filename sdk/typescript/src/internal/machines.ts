@@ -268,6 +268,9 @@ export function machineOut(wire: W): Machine {
     ...(present(wire, "moving") && wire["moving"] ? { moving: wire["moving"] } : {}),
     ...(wire["arriving"]?.["from"] ? { arriving: { from: wire["arriving"]["from"] } } : {}),
     ...(present(wire, "held_still_at_most") ? { heldStillAtMost: Number(wire["held_still_at_most"]) } : {}),
+    ...(present(wire, "gently") ? { gently: Number(wire["gently"]) } : {}),
+    ...(present(wire, "from") && wire["from"] ? { from: outward("point", wire["from"]) } : {}),
+    made: time(wire["made"]),
     phase: phaseOut(wire["phase"]),
     wanted: phaseOut(wire["wanted"]),
     needs: needsOut(wire["needs"]),
@@ -391,7 +394,7 @@ export class Machines$ implements Machines {
     const from = given["from"] as W;
     const request: W = {
       ...describing(options as Described),
-      devices: (options.devices ?? []).map((device, index) => deviceIn(named(device, index, options.devices ?? []))),
+      devices: named(options.devices ?? []).map(deviceIn),
     };
     if (given["on"] !== undefined) request["on"] = given["on"];
     if ("point" in from) {
@@ -905,10 +908,20 @@ export class Machines$ implements Machines {
   }
 }
 
-function named(device: Device, index: number, all: readonly Device[]): Device {
-  if (device.name !== "") return device;
-  const sameKind = all.slice(0, index).filter((other) => other.kind === device.kind).length;
-  return { ...device, name: `${device.kind}${sameKind}` };
+/**
+ * The devices of a machine being made, each given no name given the next free name of its kind: free of every name the
+ * caller gave in the list and of the names given before it, as addDevice names one.
+ */
+function named(devices: readonly Device[]): Device[] {
+  const used = new Set(devices.map((device) => device.name).filter((name) => name !== ""));
+  return devices.map((device) => {
+    if (device.name !== "") return device;
+    let index = 0;
+    while (used.has(`${device.kind}${index}`)) index += 1;
+    const name = `${device.kind}${index}`;
+    used.add(name);
+    return { ...device, name };
+  });
 }
 
 export function failing<T>(error: Error): AsyncIterable<T> {

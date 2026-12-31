@@ -167,6 +167,7 @@ impl MachineHandle {
                 request: Some(api::console_request::Request::Typed(api::Chunk { bytes })),
             }
         });
+        let (typed, holding) = crate::inside::until_given_up(typed);
         let written = self
             .client
             .services
@@ -174,9 +175,14 @@ impl MachineHandle {
             .clone()
             .console(tokio_stream::once(start).chain(typed))
             .await?;
-        Ok(Box::pin(written.into_inner().map(|chunk| {
-            chunk.map(|chunk| chunk.bytes).map_err(Error::from)
-        })))
+        Ok(crate::inside::held(
+            Box::pin(
+                written
+                    .into_inner()
+                    .map(|chunk| chunk.map(|chunk| chunk.bytes).map_err(Error::from)),
+            ),
+            holding,
+        ))
     }
 
     /// Runs a command inside the running machine: what `typed` gives is its input (bytes, a terminal's new size, a

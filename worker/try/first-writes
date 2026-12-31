@@ -8,7 +8,9 @@
 # only"), one reads its slice first and then writes it ("read then write", the copy-up that unmaps the page it read).
 # Each prints the pages a second its writers made together; the line names the worker's module (its srcversion and
 # virtax_source, read over ssh), so that a run with each module gives the before and the after. Everything it made is
-# removed at the end. The last line says PASS (every figure taken) or FAIL.
+# removed at the end. Then the machine that runs on after its capture (issue 3051): it fills, is captured, runs on,
+# and writes every page with no read before, or reads then writes, with KVM's flushes and faults a page; whether the
+# refill puts back after a capture on the worker is said with it. The last line says PASS (every figure taken) or FAIL.
 #
 #   worker/try/first-writes WORKER [CONTROL_HOST]
 #
@@ -185,4 +187,52 @@ for cpus in $counts; do
             remove_machine "$carried" || fail "$carried is not removed"
         done
     done
+done
+
+# The machine that runs on after its capture (issue 3051): it fills its memory, is captured and runs on; once the
+# vmm's refill would have put its memory back (5 s), it writes every page once with no read before ("write only"),
+# or reads and then writes it ("read then write"), each round after a capture of its own. KVM's own counts on the
+# worker (debugfs, over ssh with sudo: remote_tlb_flush and pf_taken, the worker running this machine alone) are
+# said a page. Whether the refill puts back after a capture there is the worker's own: not on a host that is itself
+# a guest (its hypervisor flag), so a run on each kind of host, or with each release, gives the before and after.
+kvm_count() { ssh "$worker_ssh" "sudo -n cat /sys/kernel/debug/kvm/$1 2>/dev/null" 2>/dev/null || echo ""; }
+nested=$(ssh "$worker_ssh" 'grep -qw hypervisor /proc/cpuinfo && echo yes || echo no')
+refills=$([ "$nested" = yes ] && echo "no (the worker is itself a guest)" || echo yes)
+say "runs on: the refill puts back after a capture on $worker: $refills"
+for cpus in $counts; do
+    disk=$(json disk from-image "$image" --name "$tag-on-$cpus" | jq -r .id) || { fail "no disk for $cpus processors"; continue; }
+    disks+=("$disk")
+    vx disk wait "$disk" >/dev/null || { fail "disk $disk is not ready"; continue; }
+    on=$(json machine create "$disk" --name "$tag-on-$cpus" --on "$worker" --cpus "$cpus" --memory "$memory" --net "eth0=$network" -- sleep infinity | jq -r .id) ||
+        { fail "no machine of $cpus processors on $worker"; continue; }
+    machines+=("$on")
+    until_phase "$on" running || continue
+    vx machine exec "$on" -- sh -c "mkdir -p /fw && mount -t tmpfs -o size=$((fill + 64))m tmpfs /fw" || { fail "$on makes no tmpfs"; continue; }
+    for round in $(seq "$rounds"); do
+        for way in write read; do
+            # Its pages are its own again: written, then captured, so that each is below it once more.
+            vx machine exec "$on" -- sh -c "for k in \$(seq 0 $((cpus - 1))); do yes virtax-first-writes | head -c $(((fill / cpus) << 20)) > /fw/fill.\$k || exit 1; done && sync" ||
+                { fail "$on does not fill its memory"; continue; }
+            point=$(json machine capture "$on" --name "$tag-on-$cpus-$way-$round" | jq -r .id) || { fail "no capture of $on"; continue; }
+            points+=("$point")
+            vx point wait "$point" >/dev/null || { fail "point $point is not ready"; continue; }
+            sleep 5
+            flushes=$(kvm_count remote_tlb_flush)
+            faults=$(kvm_count pf_taken)
+            read -r n mib ns < <(vx machine exec "$on" -- sh -c "$writer" sh "$way" "$fill")
+            flushes_after=$(kvm_count remote_tlb_flush)
+            faults_after=$(kvm_count pf_taken)
+            if [ -z "${ns:-}" ] || [ "$ns" -le 0 ] 2>/dev/null; then
+                fail "$on gives no time for its writes"
+                continue
+            fi
+            awk -v n="$n" -v mib="$mib" -v ns="$ns" -v way="$way" -v round="$round" -v refills="$refills" \
+                -v f0="$flushes" -v f1="$flushes_after" -v p0="$faults" -v p1="$faults_after" -v module="$module" 'BEGIN {
+                pages = mib * 256
+                counts = (f0 == "" || f1 == "" ? "KVM counts unread" : sprintf("%.2f flushes and %.2f faults a page", (f1 - f0) / pages, (p1 - p0) / pages))
+                printf "virtax-try first-writes: runs on, %d processors, %s, round %d: %d MiB in %.3f s, %.1f us a page, %s; refill after a capture: %s (%s)\n",
+                    n, (way == "read" ? "read then write" : "write only"), round, mib, ns / 1e9, ns / 1e3 / pages, counts, refills, module }'
+        done
+    done
+    remove_machine "$on" || fail "$on is not removed"
 done

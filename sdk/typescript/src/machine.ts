@@ -1,4 +1,4 @@
-import type { Bytes, Cancel, Described, DiskId, Duplex, Json, MachineId, Matching, NetworkId, NodeName, Ref, Seconds, ServiceName, Update } from "./common.js";
+import type { Bytes, Cancel, Described, DiskId, Duplex, Json, MachineId, Matching, NetworkId, NodeName, PointId, Ref, Seconds, ServiceName, Update } from "./common.js";
 import type { Disk } from "./disk.js";
 import type { EfiImage, EfiResume, OciImage, OciResume } from "./image.js";
 import type { Egress, Network } from "./network.js";
@@ -135,6 +135,12 @@ interface MachineCommon extends Described {
   readonly arriving?: { readonly from: NodeName };
   /** While it is moving, when the move asked for a span of its own: the longest it may be held still for the switch, in milliseconds. */
   readonly heldStillAtMost?: number;
+  /** While a running machine is wanted stopped and the stop was not forced: how long it is given to shut down by itself before it is ended. */
+  readonly gently?: Seconds;
+  /** The point the machine carries on from when it next starts: the one it was made from until it has started once, and its own while it is hibernated. */
+  readonly from?: PointId;
+  /** When the machine was made. */
+  readonly made: Date;
 }
 
 export interface OciMachine extends MachineCommon {

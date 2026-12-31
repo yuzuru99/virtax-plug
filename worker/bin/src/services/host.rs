@@ -159,8 +159,9 @@ impl Place {
 }
 
 /// The service's directory brought to what only the worker may change: the
-/// directory itself, its config, its log, its socket's directory and what
-/// the worker keeps there are the worker's own; the service's user owns its
+/// directory itself, of the service's group and entered by its user alone of
+/// all the host's (0750), its config, its log, its socket's directory and
+/// what the worker keeps there are the worker's own; the service's user owns its
 /// files and its directory to keep things in alone, the latter made once and
 /// never gone into. A directory of a layout before, given whole to that user, is
 /// taken back by the directory itself first, so that from then on no name
@@ -189,8 +190,8 @@ fn layout(place: &Place, user: Option<(u32, u32)>) -> anyhow::Result<Held> {
             "a host service's directory of a layout before is taken back by the worker: only its files stay the service's"
         );
     }
-    directory.give(uid, gid)?;
-    directory.mode(0o755)?;
+    directory.give(uid, group)?;
+    directory.mode(0o750)?;
     for entry in [CONFIG, LOG, SAYS, DIGEST, DIGEST_BEFORE] {
         directory.take_back_file(entry)?;
     }
@@ -389,6 +390,9 @@ fn end(service: &str, pid: u32, started: u64) {
 
 impl Hosts {
     pub fn keep(self: Arc<Self>, configured: &[HostService], stop: &CancellationToken) {
+        if let Err(error) = passed_through(&self.root) {
+            tracing::warn!(root = %self.root.display(), "the directory of the host services cannot be made one they pass through: {error}");
+        }
         let listed: BTreeSet<String> = configured
             .iter()
             .map(|service| service.name.to_string())
@@ -1401,6 +1405,28 @@ fn inside(files: &Path, program: &str) -> PathBuf {
         .filter(|part| matches!(part, std::path::Component::Normal(_)))
         .collect();
     files.join(relative)
+}
+
+/// Makes `root`, the directory of every host service's own, and each
+/// directory above it this makes, one its services' users pass through and
+/// cannot list (0711), whatever this program's umask: each user reaches its
+/// own directory in it, and nothing else of the worker's. A directory above
+/// it that was there already is left as it was.
+fn passed_through(root: &Path) -> std::io::Result<()> {
+    let mut made = Vec::new();
+    let mut at = Some(root);
+    while let Some(directory) = at {
+        if directory.exists() {
+            break;
+        }
+        made.push(directory.to_path_buf());
+        at = directory.parent();
+    }
+    fs::create_dir_all(root)?;
+    for directory in made.iter().map(PathBuf::as_path).chain([root]) {
+        fs::set_permissions(directory, fs::Permissions::from_mode(0o711))?;
+    }
+    Ok(())
 }
 
 #[cfg(test)]

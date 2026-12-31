@@ -1011,3 +1011,110 @@ fn a_file_put_in_the_place_of_init_s_after_its_status_is_left_unread() {
         "none of what was put there is read"
     );
 }
+
+/// A name as long as the machine's file system takes: 255 bytes.
+fn longest() -> String {
+    "a".repeat(255)
+}
+
+/// As long in three-byte characters: 85 of them.
+fn longest_wide() -> String {
+    "€".repeat(85)
+}
+
+/// A told file under any name the machine's file system takes is put in
+/// place, the longest among them, in bytes or in characters, beside a short
+/// one: what init writes beside its place before it appears is never longer
+/// than the name itself may be.
+#[test]
+fn a_file_of_the_longest_name_a_file_system_takes_is_put_in_place() {
+    let root = tempfile::tempdir().unwrap();
+    let etc = at(root.path(), "/etc");
+    std::fs::create_dir_all(&etc).unwrap();
+    let (long, wide) = (longest(), longest_wide());
+    assert_eq!((long.len(), wide.len()), (255, 255));
+    tell(
+        root.path(),
+        &[
+            file(&format!("/etc/{long}"), b"LONG"),
+            file(&format!("/etc/{wide}"), b"WIDE"),
+            file("/etc/short", b"SHORT"),
+        ],
+        &[],
+    )
+    .expect("every file is put in place");
+    assert_eq!(std::fs::read(etc.join(&long)).unwrap(), b"LONG");
+    assert_eq!(std::fs::read(etc.join(&wide)).unwrap(), b"WIDE");
+    assert_eq!(std::fs::read(etc.join("short")).unwrap(), b"SHORT");
+    let mut want = vec![long, wide, String::from("short")];
+    want.sort();
+    assert_eq!(names(&etc), want, "nothing staged is left beside them");
+}
+
+/// A staged copy a stopped telling left beside a file of the longest name
+/// is found from the file's own name and cleared at the next telling.
+#[test]
+fn a_staged_copy_of_the_longest_name_a_stop_left_is_cleared_at_the_next_telling() {
+    let root = tempfile::tempdir().unwrap();
+    let etc = at(root.path(), "/etc");
+    std::fs::create_dir_all(&etc).unwrap();
+    let long = longest();
+    for pid in [1, 4711] {
+        let left = crate::machine::staged_name(long.as_bytes(), pid);
+        assert!(left.len() <= 255, "a staged name fits beside the file");
+        std::fs::write(
+            etc.join(<std::ffi::OsStr as std::os::unix::ffi::OsStrExt>::from_bytes(&left)),
+            b"CUT",
+        )
+        .unwrap();
+    }
+    tell(root.path(), &[file(&format!("/etc/{long}"), b"WHOLE")], &[]).unwrap();
+    assert_eq!(names(&etc), std::slice::from_ref(&long));
+    assert_eq!(std::fs::read(etc.join(&long)).unwrap(), b"WHOLE");
+}
+
+/// A name longer than the file system takes is refused as before, and
+/// nothing is put in place under it, nor left beside it.
+#[test]
+fn a_name_longer_than_a_file_system_takes_is_refused_with_nothing_left() {
+    let root = tempfile::tempdir().unwrap();
+    let etc = at(root.path(), "/etc");
+    std::fs::create_dir_all(&etc).unwrap();
+    let too_long = "a".repeat(256);
+    let refused = tell(root.path(), &[file(&format!("/etc/{too_long}"), b"X")], &[]);
+    assert!(refused.is_err(), "{refused:?}");
+    assert_eq!(names(&etc), Vec::<String>::new());
+}
+
+/// A short name is never staged under its digest, so a machine's own file of
+/// that form beside it is no staged copy, and stays: the clearing is as
+/// narrow as the staging.
+#[test]
+fn a_file_named_as_a_short_name_s_digest_is_no_staged_copy_and_stays() {
+    let root = tempfile::tempdir().unwrap();
+    let etc = at(root.path(), "/etc");
+    std::fs::create_dir_all(&etc).unwrap();
+    let theirs = format!(".{}.virtax-1", crate::machine::staged_digest(b"x"));
+    std::fs::write(etc.join(&theirs), b"THEIRS").unwrap();
+    tell(root.path(), &[file("/etc/x", b"TOLD")], &[]).unwrap();
+    let mut want = vec![theirs.clone(), String::from("x")];
+    want.sort();
+    assert_eq!(names(&etc), want);
+    assert_eq!(std::fs::read(etc.join(&theirs)).unwrap(), b"THEIRS");
+}
+
+/// A told file is never a staged copy: one whose name is a staged form of
+/// another told name in its directory is put in place and stays, at this
+/// telling and the next.
+#[test]
+fn a_told_file_named_as_another_s_staged_copy_stays() {
+    let root = tempfile::tempdir().unwrap();
+    let etc = at(root.path(), "/etc");
+    std::fs::create_dir_all(&etc).unwrap();
+    let told = [file("/etc/x", b"X"), file("/etc/.x.virtax-1", b"ALSO")];
+    tell(root.path(), &told, &[]).unwrap();
+    assert_eq!(names(&etc), [".x.virtax-1", "x"]);
+    tell(root.path(), &told, &told).unwrap();
+    assert_eq!(names(&etc), [".x.virtax-1", "x"], "and at the next telling");
+    assert_eq!(std::fs::read(etc.join(".x.virtax-1")).unwrap(), b"ALSO");
+}

@@ -19,6 +19,26 @@ use crate::state::ClusterState;
 
 const INSTALL_NODE_SCRIPT: &str = include_str!("../node/install-node.sh");
 const WORKER_READY_TIMEOUT: Duration = Duration::from_secs(120);
+/// How long a joined ingress node is given for the cluster to record its
+/// holds: it reports every 10 s, and its first report after the join takes them.
+const INGRESS_HOLDS_WITHIN: Duration = Duration::from_secs(60);
+
+/// An ingress node's ready line: ready, and, when another node holds one of
+/// its addresses (an address has one holder, the first), without it.
+pub(crate) fn ingress_ready_said(name: &str, holds: &crate::control_api::Holds) -> String {
+    if holds.another.is_empty() {
+        return format!("ingress '{name}' is healthy and ready");
+    }
+    let without: Vec<String> = holds
+        .another
+        .iter()
+        .map(|(address, by)| format!("{address} (held by '{by}')"))
+        .collect();
+    format!(
+        "ingress '{name}' is healthy and ready, without {}",
+        without.join(", ")
+    )
+}
 /// How far apart two looks at a drained worker must both find it holding
 /// nothing of any machine before it is changed.
 const HOLDS_APART: Duration = Duration::from_secs(5);
@@ -334,6 +354,40 @@ pub(crate) fn ingress_kernel_check(edge: bool) -> String {
     format!("{functions}ingress_drivers \"$(uname -r)\" {edge:?} || exit 1\n")
 }
 
+/// A single node's worker's check that its kernel has what a single node's
+/// host adds to a worker's drivers (install-node.sh's own `worker_drivers`,
+/// with the single node's flag): preflight asks each worker before it knows
+/// that every node is on one host, so it is asked again once it does.
+pub(crate) fn single_node_drivers_check() -> String {
+    let functions = ["drivers_lacked", "worker_drivers"]
+        .iter()
+        .map(|name| install_node_function(name).unwrap_or_default())
+        .collect::<String>();
+    format!("{functions}worker_drivers \"$(uname -r)\" \"\" \"1\" || exit 1\n")
+}
+
+/// Asks a single node's host for the drivers a single node's worker needs,
+/// before anything is marked or written: one it lacks refuses the run in
+/// preflight's words.
+async fn single_node_drivers(spec: &ClusterSpec) -> Result<()> {
+    let Some(worker) = spec.worker.first() else {
+        return Ok(());
+    };
+    let script = format!("set -eu\n{}", single_node_drivers_check());
+    let asked = ssh::run_stdin(&worker.ssh, "sh -s", script.as_bytes())
+        .await
+        .with_context(|| {
+            format!(
+                "preflight failed on node '{}' ({})",
+                worker.name, worker.ssh
+            )
+        });
+    match asked {
+        Ok(_) => Ok(()),
+        Err(error) => preflight_refusal(vec![format!("{error:#}")]),
+    }
+}
+
 /// install-node.sh's own function `name`, as it stands in the script.
 pub(crate) fn install_node_function(name: &str) -> Option<&'static str> {
     let start = INSTALL_NODE_SCRIPT.find(&format!("\n{name}() {{"))? + 1;
@@ -563,6 +617,9 @@ pub async fn run(
         .await,
     )?;
     let one = crate::one_host::look(&spec, &hosts).await?;
+    if one.is_some() {
+        single_node_drivers(&spec).await?;
+    }
     if one.is_none() {
         let mut marked = state.was_single_node();
         if stale_single_node_mark(marked, &ours, &single) {
@@ -974,6 +1031,8 @@ async fn preflight(
     failed.extend(ingress_beside_worker(spec, &hosts));
     let (short, mut below) = memory_by_host(spec, &hosts, &memory);
     failed.extend(short);
+    failed.extend(keep_refused(spec, &memory));
+    below.extend(keep_by_host(spec, &memory));
     match crate::issuer::judged(spec, &issuers) {
         crate::issuer::Judged::Fine => {}
         crate::issuer::Judged::Warned(said) => below.push(said),
@@ -1139,12 +1198,15 @@ pub(crate) fn changes_release(installed: &[Option<String>], version: &str) -> bo
 /// release's rules for a node only when its host runs that release. A host
 /// that cannot be read is taken not to.
 async fn runs_release(target: &str, role: &str, version: &str) -> bool {
-    ssh::run(
-        target,
-        &format!("head -n 1 /var/lib/virtax/installed-server-version-{role} 2>/dev/null || true"),
-    )
-    .await
-    .is_ok_and(|output| output.stdout.trim() == version)
+    ssh::run(target, &release_look("/var/lib/virtax", role))
+        .await
+        .is_ok_and(|output| output.stdout.trim() == version)
+}
+
+/// The look at the server release a host runs as `role`, as its install recorded it in `keep`: that record is
+/// root's alone, so it is read through sudo, as every other look at the keep is.
+pub(crate) fn release_look(keep: &str, role: &str) -> String {
+    format!("sudo -n head -n 1 {keep}/installed-server-version-{role} 2>/dev/null || true")
 }
 
 /// What a look that told the release said of it: the server release the
@@ -1845,7 +1907,10 @@ pub(crate) fn one_target_address(spec: &ClusterSpec) -> Result<()> {
         .collect();
     let nodes = spec.control.len() + spec.worker.len() + spec.ingress.len();
     if nodes > 1 && targets.len() == 1 {
-        crate::one_host::host_address(spec)?;
+        let host = crate::one_host::host_address(spec)?;
+        if let Some(why) = crate::one_host::listens_where_the_ingress_takes(spec, host) {
+            bail!("{why}");
+        }
     }
     Ok(())
 }
@@ -2341,7 +2406,7 @@ pub(crate) fn shown(bytes: u64) -> String {
     match bytes < GIB {
         true => format!("{} MiB", bytes / MIB),
         false => {
-            let tenths = (bytes * 10 + GIB / 2) / GIB;
+            let tenths = (u128::from(bytes) * 10 + u128::from(GIB / 2)) / u128::from(GIB);
             match tenths % 10 {
                 0 => format!("{} GiB", tenths / 10),
                 tenth => format!("{}.{tenth} GiB", tenths / 10),
@@ -2433,6 +2498,91 @@ pub(crate) fn memory_by_host(
         }
     }
     (refused, below)
+}
+
+/// What a host needs for itself beside its worker's keep (worker:keep): 2 GiB, or a sixteenth of its memory where
+/// that is more.
+pub(crate) fn host_s_own(memory: u64) -> u64 {
+    (2 * GIB).max(memory / 16)
+}
+
+/// What each worker's `put_away.keep` leaves its host, as the host's memory said (worker:keep): a keep above the host's
+/// memory less what the host needs for itself is said, with the host, the keep and the most it may be, and the run
+/// goes on. A worker without a keep, or whose host did not say its memory, is not judged.
+pub(crate) fn keep_by_host(spec: &ClusterSpec, memory: &BTreeMap<String, u64>) -> Vec<String> {
+    spec.worker
+        .iter()
+        .filter_map(|node| {
+            let keep = node.put_away.as_ref()?.keep?.0;
+            let have = *memory.get(&node.name)?;
+            let own = host_s_own(have);
+            let most = have.saturating_sub(own);
+            (keep > most).then(|| {
+                format!(
+                    "worker '{}' ({}) has put_away.keep {} on a host with {} of memory, which leaves the host less than the {} it needs for itself (2 GiB, or a sixteenth of its memory where that is more): give it a keep of at most {}, or leave keep unset",
+                    node.name,
+                    node.ssh,
+                    shown(keep),
+                    shown(have),
+                    shown(own),
+                    shown_at_most(most)
+                )
+            })
+        })
+        .collect()
+}
+
+/// The least keep the host module takes (worker:keep): two of its pages of 4 KiB, which it alone works in, as one
+/// touch of a machine's memory may take two.
+pub(crate) const LEAST_KEEP: u64 = 2 * 4096;
+
+/// Each worker whose machines' keep is under [`LEAST_KEEP`] (worker:keep): with less every touch of a machine waits
+/// for room for ever. Refused before any host is changed, in the worker's own words: a keep set so, and a put_away
+/// without a keep on a host whose memory leaves its machines under that, each naming the host, the keep and the
+/// host's memory. A worker without put_away is not judged, nor one without a keep whose host did not say its memory.
+pub(crate) fn keep_refused(spec: &ClusterSpec, memory: &BTreeMap<String, u64>) -> Vec<String> {
+    spec.worker
+        .iter()
+        .filter_map(|node| {
+            let put_away = node.put_away.as_ref()?;
+            let have = memory.get(&node.name).copied();
+            match put_away.keep {
+                Some(keep) => (keep.0 < LEAST_KEEP).then(|| {
+                    format!(
+                        "worker '{}' ({}): put_away.keep is {} bytes on {}, under the {LEAST_KEEP} bytes the host module takes at the least (two pages: one touch of a machine's memory may take two, and with less every touch would wait for room for ever): give it a larger keep; the installer changes nothing",
+                        node.name,
+                        node.ssh,
+                        keep.0,
+                        match have {
+                            Some(have) => format!("a host with {} of memory", shown(have)),
+                            None => "a host that did not say its memory".to_owned(),
+                        }
+                    )
+                }),
+                None => {
+                    let have = have?;
+                    let own = host_s_own(have);
+                    (have.saturating_sub(own) < LEAST_KEEP).then(|| {
+                        format!(
+                            "worker '{}' ({}): put_away is set with no keep on a host with {} of memory, which the host needs for itself ({}: 2 GiB, or a sixteenth of its memory where that is more), so this host is too small for put_away: give it more memory, or set put_away.keep; the installer changes nothing",
+                            node.name,
+                            node.ssh,
+                            shown(have),
+                            shown(own)
+                        )
+                    })
+                }
+            }
+        })
+        .collect()
+}
+
+/// A size as [`shown`] says it, its tenths of a GiB rounded down, for a most that must not be said larger than it is.
+fn shown_at_most(bytes: u64) -> String {
+    match bytes < GIB {
+        true => shown(bytes),
+        false => shown(bytes / (GIB / 10) * (GIB / 10)),
+    }
 }
 
 /// What a worker host's preflight says of the host's check of a packet's
@@ -2592,9 +2742,7 @@ async fn reconcile_workers(
         } else {
             println!("  worker '{}' is already a cluster member", node.name);
         }
-        session
-            .wait_for_worker_ready(&node.name, WORKER_READY_TIMEOUT)
-            .await?;
+        wait_for_worker_ready(session, node).await?;
         println!("  worker '{}' is healthy and ready", node.name);
     }
 
@@ -2661,9 +2809,7 @@ async fn reconcile_workers(
                 &node.name,
             )
             .await?;
-            session
-                .wait_for_worker_ready(&node.name, WORKER_READY_TIMEOUT)
-                .await?;
+            wait_for_worker_ready(session, node).await?;
 
             if was_serving {
                 session.undrain_worker(&node.name).await?;
@@ -2689,9 +2835,7 @@ async fn reconcile_workers(
                 &node.name,
             )
             .await?;
-            session
-                .wait_for_worker_ready(&node.name, WORKER_READY_TIMEOUT)
-                .await?;
+            wait_for_worker_ready(session, node).await?;
         }
     }
 
@@ -3159,6 +3303,10 @@ async fn reconcile_ingress(
         } else {
             println!("  ingress '{}' is already a cluster member", node.name);
         }
+        let holds = session
+            .wait_for_ingress_holds(&node.name, &node.addresses, INGRESS_HOLDS_WITHIN)
+            .await?;
+        println!("  {}", ingress_ready_said(&node.name, &holds));
     }
 
     for name in &plan.ingress_existing {
@@ -3548,6 +3696,247 @@ async fn probe_ingress(
     let script = ingress_probe_script(version, files);
     let output = ssh::run_stdin(target, "sudo sh -s", script.as_bytes()).await?;
     Ok(parse_probe_output(&output.stdout))
+}
+
+/// How long a worker whose put-away file is being written may go on without its written figure moving before `up`
+/// gives up on it (worker:keep's `into`): its writer says how far it is every 10 seconds, so a figure that stands
+/// still this long is no writer's, whatever else holds the file's lock.
+pub(crate) const WRITING_STILL: Duration = Duration::from_secs(60);
+
+/// How often a worker's host is asked whether its put-away file is being written, and how often a write that goes
+/// on is said.
+const WRITING_LOOK: Duration = Duration::from_secs(10);
+const WRITING_SAID: Duration = Duration::from_secs(30);
+
+/// What a worker's host says of its put-away file at a look.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Writing {
+    /// No program holds the file's lock: nothing writes it now.
+    No,
+    /// The worker holds the file's lock and writes it, with the figures of its last line of the kind, where it has
+    /// said one.
+    Yes {
+        written: Option<u64>,
+        size: Option<u64>,
+    },
+}
+
+/// The host's look at the put-away file `file` of a worker (worker:keep's `into`): the worker holds an exclusive
+/// lock on it (flock) for as long as it makes and writes it, which the kernel drops when the worker ends, so a
+/// shared lock that cannot be had now means it writes. The figures are those of the last line the worker's program
+/// running now said of it. `test -f` first, as flock(1) would make a file that is not there.
+pub(crate) fn writing_look(file: &str) -> String {
+    format!(
+        r#"file={file}
+if ! command -v flock >/dev/null 2>&1; then
+    echo "unlooked: the host has no flock(1)"
+elif ! sudo -n true 2>/dev/null; then
+    echo "unlooked: sudo -n is refused there"
+elif sudo -n test -f "$file" && ! sudo -n flock --nonblock --shared "$file" true 2>/dev/null; then
+    pid=$(systemctl show -p MainPID --value virtax-worker.service 2>/dev/null)
+    line=$(sudo -n journalctl _SYSTEMD_UNIT=virtax-worker.service "_PID=${{pid:-0}}" -o cat --no-pager 2>/dev/null | sed 's/\x1b\[[0-9;]*m//g' | grep 'is being written once' | tail -n 1)
+    written=$(printf '%s\n' "$line" | sed -n 's/.*[[:space:]]written=\([0-9][0-9]*\).*/\1/p')
+    size=$(printf '%s\n' "$line" | sed -n 's/.*[[:space:]]size=\([0-9][0-9]*\).*/\1/p')
+    echo "writing ${{written:--}} ${{size:--}}"
+else
+    echo "not writing"
+fi
+"#,
+        file = shell_quote(file)
+    )
+}
+
+/// Why [`writing_look`] could not look at the file, where it says so: the wait is then the one of a worker that says
+/// nothing.
+pub(crate) fn unlooked(stdout: &str) -> Option<&str> {
+    stdout
+        .lines()
+        .find_map(|line| line.trim().strip_prefix("unlooked: "))
+}
+
+/// What [`writing_look`] printed.
+pub(crate) fn writing_said(stdout: &str) -> Writing {
+    let Some(rest) = stdout
+        .lines()
+        .rev()
+        .find_map(|line| line.trim().strip_prefix("writing "))
+    else {
+        return Writing::No;
+    };
+    let mut figures = rest
+        .split_whitespace()
+        .map(|figure| figure.parse::<u64>().ok());
+    Writing::Yes {
+        written: figures.next().flatten(),
+        size: figures.next().flatten(),
+    }
+}
+
+/// The wait for a worker to be ready, as the looks at its put-away file go (worker:keep's `into`): a worker that says
+/// nothing is given up on `quiet` after the wait began, or after it was last seen writing; one that writes is waited
+/// for while its written figure moves, and given up on once it has stood still for `still`. While no figure has been
+/// read at all (journald keeps none, or sudo is refused journalctl), a held lock is given up on no sooner than `quiet`
+/// after the wait began, as before the wait looked at the file.
+pub(crate) struct ReadyWait {
+    name: String,
+    file: Option<String>,
+    quiet: Duration,
+    still: Duration,
+    began: Instant,
+    since: Instant,
+    written: Option<u64>,
+    size: Option<u64>,
+    moved: Option<Instant>,
+    said: Option<Instant>,
+}
+
+/// What the wait does after a look.
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) enum Next {
+    /// Waits on, saying the line where there is one.
+    Wait(Option<String>),
+    /// Gives up, in these words.
+    GiveUp(String),
+}
+
+impl ReadyWait {
+    pub(crate) fn new(
+        name: &str,
+        file: Option<&str>,
+        quiet: Duration,
+        still: Duration,
+        now: Instant,
+    ) -> Self {
+        Self {
+            name: name.to_owned(),
+            file: file.map(str::to_owned),
+            quiet,
+            still,
+            began: now,
+            since: now,
+            written: None,
+            size: None,
+            moved: None,
+            said: None,
+        }
+    }
+
+    pub(crate) fn next(&mut self, now: Instant, writing: Writing) -> Next {
+        let name = &self.name;
+        match writing {
+            Writing::No => {
+                self.moved = None;
+                match now.saturating_duration_since(self.since) >= self.quiet {
+                    true => Next::GiveUp(format!(
+                        "timed out waiting for worker '{name}' to report healthy capacity to cluster"
+                    )),
+                    false => Next::Wait(None),
+                }
+            }
+            Writing::Yes { written, size } => {
+                self.since = now;
+                let moved = *self.moved.get_or_insert(now);
+                self.size = size.or(self.size);
+                let file = self.file.as_deref().unwrap_or("its put-away file");
+                if written.is_some() && self.written != written {
+                    self.written = written;
+                    self.moved = Some(now);
+                } else if self.written.is_none() {
+                    if now.saturating_duration_since(self.began) >= self.quiet {
+                        return Next::GiveUp(format!(
+                            "worker '{name}' holds the lock on its put-away file {file}, and no figure of its writing could be read on its host for {} s: it is not waited for any longer (journalctl -u virtax-worker on its host says why)",
+                            self.quiet.as_secs()
+                        ));
+                    }
+                } else if now.saturating_duration_since(moved) >= self.still {
+                    return Next::GiveUp(format!(
+                        "worker '{name}' holds the lock on its put-away file {file} and has written no more of it for {} s{}: it is not waited for any longer (journalctl -u virtax-worker on its host says why)",
+                        self.still.as_secs(),
+                        figures(self.written, self.size)
+                            .map_or_else(String::new, |at| format!(", at {at}"))
+                    ));
+                }
+                let due = self
+                    .said
+                    .is_none_or(|said| now.saturating_duration_since(said) >= WRITING_SAID);
+                match due {
+                    true => {
+                        self.said = Some(now);
+                        Next::Wait(Some(format!(
+                            "  worker '{name}' writes its put-away file once before it is ready{}",
+                            figures(written, size).map_or_else(String::new, |at| format!(": {at}"))
+                        )))
+                    }
+                    false => Next::Wait(None),
+                }
+            }
+        }
+    }
+}
+
+/// "12 of 25 GiB", where both figures are said.
+fn figures(written: Option<u64>, size: Option<u64>) -> Option<String> {
+    let (written, size) = (shown(written?), shown(size?));
+    Some(
+        match (written.strip_suffix(" GiB"), size.ends_with(" GiB")) {
+            (Some(written), true) => format!("{written} of {size}"),
+            _ => format!("{written} of {size}"),
+        },
+    )
+}
+
+/// Waits for the worker `node` to be ready (alive, with its capacity said), and, where it puts memory away, for as
+/// long as its put-away file is being written ([`ReadyWait`]).
+async fn wait_for_worker_ready(
+    session: &ControlSession,
+    node: &crate::spec::WorkerNode,
+) -> Result<()> {
+    let file = node
+        .put_away
+        .as_ref()
+        .and_then(|put_away| put_away.file.to_str())
+        .map(str::to_owned);
+    let mut wait = ReadyWait::new(
+        &node.name,
+        file.as_deref(),
+        WORKER_READY_TIMEOUT,
+        WRITING_STILL,
+        Instant::now(),
+    );
+    let mut looked: Option<Instant> = None;
+    let mut writing = Writing::No;
+    let mut unlooked_said = false;
+    loop {
+        if session.worker_ready_now(&node.name).await? {
+            return Ok(());
+        }
+        let now = Instant::now();
+        if let Some(file) = &file
+            && looked.is_none_or(|looked| now.saturating_duration_since(looked) >= WRITING_LOOK)
+        {
+            looked = Some(now);
+            writing = match ssh::run(&node.ssh, &writing_look(file)).await {
+                Ok(output) => {
+                    if let Some(why) = unlooked(&output.stdout)
+                        && !std::mem::replace(&mut unlooked_said, true)
+                    {
+                        println!(
+                            "  worker '{}': whether it writes its put-away file cannot be looked at ({why}): it is waited for as one that says nothing",
+                            node.name
+                        );
+                    }
+                    writing_said(&output.stdout)
+                }
+                Err(_) => Writing::No,
+            };
+        }
+        match wait.next(now, writing) {
+            Next::Wait(Some(line)) => println!("{line}"),
+            Next::Wait(None) => {}
+            Next::GiveUp(why) => bail!(why),
+        }
+        tokio::time::sleep(Duration::from_secs(1)).await;
+    }
 }
 
 async fn wait_for_tcp(target: &str, host: &str, port: u16, node_name: &str) -> Result<()> {

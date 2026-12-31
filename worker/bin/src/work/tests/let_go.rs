@@ -639,7 +639,8 @@ async fn the_reason_is_said_anew_and_a_machine_has_one_kept_entry() {
 }
 
 /// A region left over that is found gone already (removed by another path)
-/// still gives up the layers it lay on.
+/// still gives up the layers it lay on: once two listings in a row leave it
+/// out, as a paged listing may miss a region once.
 #[tokio::test]
 async fn a_left_over_region_found_gone_gives_up_what_it_lay_on() {
     let alone = Alone::start();
@@ -652,8 +653,194 @@ async fn a_left_over_region_found_gone_gives_up_what_it_lay_on() {
         .leave_over(&id, &region, durable::Keeping::Synced);
     alone.memory.remove(&region.name).unwrap();
     alone.worker.shared.sweep_left_over();
+    assert!(
+        !alone.kept(&id).is_empty(),
+        "left out once, it is looked for again"
+    );
+    alone.worker.shared.sweep_left_over();
     assert_eq!(alone.left_in_module(), (0, BTreeSet::new()));
     assert!(alone.kept(&id).is_empty());
+}
+
+/// A region left over whose name the host module, loaded anew, has given to
+/// another machine's region is not removed for the entry: that region stays,
+/// and the entry goes as one whose region is gone.
+#[tokio::test]
+async fn a_left_over_whose_name_is_another_machine_s_region_now_removes_nothing_of_it() {
+    left_over_named_another_s(false).await;
+}
+
+/// As above, before the machine's next attempt: it removes nothing of the
+/// other machine's region and is not held up by it, mapped or not.
+#[tokio::test]
+async fn a_next_attempt_removes_nothing_of_another_machine_s_region_its_left_over_names() {
+    left_over_named_another_s(true).await;
+}
+
+/// As above with the other machine's region not mapped yet, as one being
+/// received or just made is: the next attempt removes nothing of it.
+#[tokio::test]
+async fn a_next_attempt_removes_nothing_of_another_machine_s_region_not_mapped_yet() {
+    let alone = Alone::start();
+    let id = MachineId::from("mch_p");
+    let under = alone.brought("mch_p.18ed0001");
+    let region = alone.made_over(&under, "mch_p.18ed0002");
+    alone
+        .worker
+        .shared
+        .leave_over(&id, &region, durable::Keeping::Synced);
+    {
+        let mut module = alone.memory.0.lock().unwrap();
+        module.regions.remove(&region.name);
+        module.mapped.remove(&region.name);
+        module.regions.insert(
+            region.name.clone(),
+            (Vec::new(), MemoryLayerName::from("mch_x.18ed0001")),
+        );
+    }
+    alone
+        .worker
+        .shared
+        .remove_left_over(&id, durable::Keeping::Synced)
+        .expect("not held up by another machine's region");
+    assert!(
+        alone
+            .memory
+            .0
+            .lock()
+            .unwrap()
+            .regions
+            .contains_key(&region.name),
+        "the other machine's region is not removed"
+    );
+    assert!(alone.kept(&id).is_empty(), "the entry goes");
+}
+
+/// A listing that fails removes nothing of a region left over: whose it is
+/// cannot be told, and it is tried again at a later sweep.
+#[tokio::test]
+async fn a_left_over_is_not_removed_while_the_listing_fails() {
+    let alone = Alone::start();
+    let id = MachineId::from("mch_p");
+    let under = alone.brought("mch_p.18ed0001");
+    let region = alone.made_over(&under, "mch_p.18ed0002");
+    alone
+        .worker
+        .shared
+        .leave_over(&id, &region, durable::Keeping::Synced);
+    alone.memory.0.lock().unwrap().listing = super::Listing::Fails;
+    alone.worker.shared.sweep_left_over();
+    assert!(
+        alone
+            .memory
+            .0
+            .lock()
+            .unwrap()
+            .regions
+            .contains_key(&region.name),
+        "nothing is removed while the listing fails"
+    );
+    assert!(
+        !alone.kept(&id).is_empty(),
+        "the entry stays, to be tried again"
+    );
+    alone.memory.0.lock().unwrap().listing = super::Listing::Lists;
+    alone.worker.shared.sweep_left_over();
+    assert!(
+        !alone
+            .memory
+            .0
+            .lock()
+            .unwrap()
+            .regions
+            .contains_key(&region.name),
+        "once the module lists it as the one kept, it is removed"
+    );
+}
+
+/// A left-over whose region a listing leaves out, while another machine has
+/// that name, is never removed by the name: the sweep removes only what the
+/// listing shows as the one kept.
+#[tokio::test]
+async fn a_left_over_whose_region_a_listing_leaves_out_removes_nothing_by_its_name() {
+    let alone = Alone::start();
+    let id = MachineId::from("mch_p");
+    let under = alone.brought("mch_p.18ed0001");
+    let region = alone.made_over(&under, "mch_p.18ed0002");
+    alone
+        .worker
+        .shared
+        .leave_over(&id, &region, durable::Keeping::Synced);
+    {
+        // The listing leaves the name out (as a paged one may), while the
+        // module has a region of that name, another machine's.
+        let mut module = alone.memory.0.lock().unwrap();
+        module.regions.remove(&region.name);
+        module.mapped.remove(&region.name);
+        module.unlisted.insert(region.name.clone());
+        module.regions.insert(
+            region.name.clone(),
+            (Vec::new(), MemoryLayerName::from("mch_x.18ed0001")),
+        );
+    }
+    alone.worker.shared.sweep_left_over();
+    alone.worker.shared.sweep_left_over();
+    assert!(
+        alone
+            .memory
+            .0
+            .lock()
+            .unwrap()
+            .regions
+            .contains_key(&region.name),
+        "nothing is removed by a name the listing does not show"
+    );
+    assert!(alone.kept(&id).is_empty(), "left out twice, the entry goes");
+}
+
+async fn left_over_named_another_s(by_next_attempt: bool) {
+    let alone = Alone::start();
+    let id = MachineId::from("mch_p");
+    let under = alone.brought("mch_p.18ed0001");
+    let region = alone.made_over(&under, "mch_p.18ed0002");
+    alone
+        .worker
+        .shared
+        .leave_over(&id, &region, durable::Keeping::Synced);
+    {
+        let mut module = alone.memory.0.lock().unwrap();
+        module.regions.remove(&region.name);
+        module.mapped.remove(&region.name);
+        module.regions.insert(
+            region.name.clone(),
+            (Vec::new(), MemoryLayerName::from("mch_x.18ed0001")),
+        );
+        module.mapped.insert(
+            region.name.clone(),
+            crate::work::memory_name(&MachineId::from("mch_x")),
+        );
+    }
+    match by_next_attempt {
+        true => alone
+            .worker
+            .shared
+            .remove_left_over(&id, durable::Keeping::Synced)
+            .expect("the machine's next attempt is not held up by another machine's region"),
+        false => alone.worker.shared.sweep_left_over(),
+    }
+    assert_eq!(
+        alone
+            .memory
+            .0
+            .lock()
+            .unwrap()
+            .regions
+            .get(&region.name)
+            .map(|(_, own)| own.clone()),
+        Some(MemoryLayerName::from("mch_x.18ed0001")),
+        "the other machine's region is not removed"
+    );
+    assert!(alone.kept(&id).is_empty(), "the entry goes");
 }
 
 /// While a machine's regions left over are being removed, the file still

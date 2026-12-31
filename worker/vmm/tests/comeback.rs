@@ -363,6 +363,64 @@ async fn a_machine_carried_on_is_told_and_puts_its_clock_and_randomness_right() 
     tokio::task::spawn_blocking(move || drop(vm)).await.unwrap();
 }
 
+/// The NMIs processor 0 of a machine has taken, as its kernel counts them.
+#[cfg(not(target_arch = "aarch64"))]
+async fn nmis(vm: &Vm, console: &mut Console, mark: &str) -> u64 {
+    let line = console
+        .run(
+            vm,
+            "grep NMI: /proc/interrupts | tr -s ' ' | cut -d' ' -f2",
+            mark,
+        )
+        .await;
+    line.split_whitespace()
+        .last()
+        .and_then(|count| count.parse().ok())
+        .unwrap_or_else(|| panic!("no count of NMIs in {line:?}"))
+}
+
+/// A machine whose first processor was saved with an NMI on its way (one
+/// whose delivery the save's exit cut short, which KVM keeps as injected)
+/// is restored and told of it once: that NMI is the one its guest module
+/// claims, and none more is sent, so it takes one NMI on its arrival and
+/// logs none of unknown reason.
+#[cfg(not(target_arch = "aarch64"))]
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "boots a machine with the guest module: needs root, KVM and VIRTAX_TRY_KERNEL, VIRTAX_TRY_ROOT and VIRTAX_TRY_ASLEEP"]
+async fn a_machine_saved_with_an_nmi_on_its_way_is_told_once_on_its_arrival() {
+    /// Where KVM's kvm_vcpu_events keeps `nmi.injected` and `nmi.masked`.
+    const NMI_INJECTED: usize = 12;
+    const NMI_MASKED: usize = 14;
+    virtax_program::logs();
+    let machine = Try::new();
+    let (vm, mut console) = machine.start(None, false).await;
+    loaded(&vm, &mut console).await;
+    let before = nmis(&vm, &mut console, "before").await;
+    let shape = vm.shape();
+    let _ = vm.pause();
+    let mut state = saved(&vm);
+    tokio::task::spawn_blocking(move || drop(vm)).await.unwrap();
+    let events = &mut state.processors[0].events;
+    events[NMI_INJECTED] = 1;
+    events[NMI_MASKED] = 0;
+
+    let (prepared, mut console) = machine.prepare(shape).await;
+    let vm = tokio::task::spawn_blocking(move || prepared.restore(&state, false).ok())
+        .await
+        .unwrap()
+        .expect("the machine is restored");
+    let after = nmis(&vm, &mut console, "after").await;
+    let logged = dmesg(&vm, &mut console).await;
+    println!("virtax-try: processor 0 took {before} NMIs before, {after} after its arrival");
+    assert_eq!(after, before + 1, "one NMI on the arrival, not two");
+    assert!(!logged.contains("unknown reason"), "{logged}");
+    assert!(
+        logged.contains("resumed 1"),
+        "the module was told: {logged}"
+    );
+    tokio::task::spawn_blocking(move || drop(vm)).await.unwrap();
+}
+
 async fn dmesg(vm: &Vm, console: &mut Console) -> String {
     let logged = console
         .run(
@@ -713,70 +771,261 @@ async fn a_pause_before_a_capture_is_left_out_of_the_point_and_of_the_machine_re
 async fn a_machine_captured_while_paused_and_resumed_later_counts_none_of_the_pause() {
     virtax_program::logs();
     let asleep = Duration::from_secs(wanted("VIRTAX_TRY_ASLEEP").parse().unwrap());
-    let sources: &[(&str, &str)] = if cfg!(target_arch = "x86_64") {
-        &[("kvm-clock", ""), ("tsc", "clocksource=tsc")]
+    if cfg!(target_arch = "x86_64") {
+        // Its kernel's own choice first: kvm-clock, or the TSC where the TSC
+        // it is shown is invariant, which ranks above kvm-clock then. Then
+        // the other, asked for.
+        let chosen = paused_and_resumed(asleep, "", None).await;
+        assert!(
+            ["kvm-clock", "tsc"].contains(&chosen.as_str()),
+            "the machine keeps time by {chosen:?}"
+        );
+        let other = if chosen == "tsc" { "kvm-clock" } else { "tsc" };
+        paused_and_resumed(asleep, &format!("clocksource={other}"), Some(other)).await;
     } else {
-        &[("arch_sys_counter", "")]
-    };
-    for &(source, more) in sources {
-        let machine = Try::with_arguments(more);
-        let (vm, mut console) = machine.start(None, false).await;
-        loaded(&vm, &mut console).await;
-        let current = console
+        paused_and_resumed(asleep, "", Some("arch_sys_counter")).await;
+    }
+}
+
+/// A machine started with the kernel's arguments `more`, keeping time by
+/// `wanted` where it is named, else by its kernel's own choice, paused,
+/// captured and resumed `asleep` later, counting none of it, and its
+/// clocksource watchdog saying nothing: the clocksource it kept time by.
+async fn paused_and_resumed(asleep: Duration, more: &str, wanted: Option<&str>) -> String {
+    let machine = Try::with_arguments(more);
+    let (vm, mut console) = machine.start(None, false).await;
+    loaded(&vm, &mut console).await;
+    let current = console
+        .run(
+            &vm,
+            "cat /sys/devices/system/clocksource/clocksource0/current_clocksource",
+            &format!("{}-source", wanted.unwrap_or("default")),
+        )
+        .await;
+    let current = current
+        .split_whitespace()
+        .last()
+        .unwrap_or_default()
+        .to_owned();
+    if let Some(wanted) = wanted {
+        assert_eq!(current, wanted, "the machine keeps time by {current:?}");
+    }
+    let source = current.as_str();
+    let before = uptime(
+        &console
             .run(
                 &vm,
-                "cat /sys/devices/system/clocksource/clocksource0/current_clocksource",
-                &format!("{source}-source"),
+                "cut -d' ' -f1 /proc/uptime",
+                &format!("{source}-before"),
             )
+            .await,
+    );
+    let logged = console
+        .run(&vm, "dmesg | wc -l", &format!("{source}-logged"))
+        .await;
+    let logged: usize = logged
+        .split_whitespace()
+        .nth(2)
+        .and_then(|lines| lines.parse().ok())
+        .unwrap_or_else(|| panic!("no count in {logged:?}"));
+    let _ = vm.pause();
+    tokio::time::sleep(asleep).await;
+    let _state = saved(&vm);
+    tokio::time::sleep(asleep).await;
+    vm.resume().expect("the machine resumes");
+    left_out(
+        &format!("on {source}, paused, captured and resumed {asleep:?} later"),
+        before,
+        counted(&vm, &mut console, &format!("{source}-resumed")).await,
+    );
+    tokio::time::sleep(Duration::from_secs(3)).await;
+    let said = console
+        .run(
+            &vm,
+            &format!(
+                "dmesg | tail -n +{} | grep -iE 'clocksource|tsc|unstable|skew|sched_clock' | tr '\\n' '|'",
+                logged + 1
+            ),
+            &format!("{source}-watchdog"),
+        )
+        .await;
+    let said = said.splitn(3, ' ').nth(2).unwrap_or_default();
+    println!("virtax-try: on {source}, the kernel said after the pause: {said:?}");
+    assert!(
+        said.is_empty(),
+        "on {source}, the guest saw its clocks disagree after the pause: {said}"
+    );
+    tokio::task::spawn_blocking(move || drop(vm))
+        .await
+        .expect("the machine is let go of");
+    current
+}
+
+/// What each drawer in a machine drew first after its generation id changed,
+/// by processor and by the draw's place in its own count: as `/draw` writes
+/// them when it is asked.
+async fn first_draws(
+    vm: &Vm,
+    console: &mut Console,
+    processors: usize,
+) -> std::collections::BTreeMap<(usize, u64), u64> {
+    type_line(vm, "kill -USR1 $(pidof draw)").await;
+    for _ in 0..processors {
+        console.wait("virtax-draw-end").await;
+    }
+    let seen = console
+        .seen
+        .lock()
+        .expect("the lock is not poisoned")
+        .clone();
+    seen.lines()
+        .filter_map(|line| {
+            let mut words = line.trim().strip_prefix("virtax-draw ")?.split_whitespace();
+            let processor = words.next()?.parse().ok()?;
+            let count = words.next()?.parse().ok()?;
+            let value = u64::from_str_radix(words.next()?, 16).ok()?;
+            Some(((processor, count), value))
+        })
+        .collect()
+}
+
+/// Two machines carried on from one point never draw the same random
+/// number, not even the first one: a program drawing on every processor all
+/// along draws, in each machine, numbers no other machine from that point
+/// draws. Every copy's first draws after its generation id changed are
+/// compared with every other copy's. Also says how long each start took.
+///
+/// Its draws begin after the generation id changed, so it leaves out the two
+/// draws the guest's spec leaves open: one under way when the point was
+/// taken, and the kernel's own on the first processor before it gives way.
+///
+/// Before the first processor ran alone: 70,294 numbers drawn twice in 24
+/// copies on x86-64 (a nested KVM), 43,840 on arm64 (bare metal), every one
+/// of the first 256 on processor 1 the same in every pair. Since: none, on
+/// both. The first ran alone, until its guest rang, 5.4 ms at the median and
+/// 13.5 ms at most of 34 starts on that x86-64, 1.57 ms and 1.71 ms of 44 on
+/// arm64; the 20 ms bound let none of the 78 go on unrung.
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "boots a machine with the guest module: needs root, KVM and VIRTAX_TRY_KERNEL, VIRTAX_TRY_ROOT and VIRTAX_TRY_ASLEEP"]
+async fn machines_carried_on_from_one_point_never_draw_the_same_number_first() {
+    virtax_program::logs();
+    let copies: usize = std::env::var("VIRTAX_TRY_COPIES")
+        .ok()
+        .and_then(|copies| copies.parse().ok())
+        .unwrap_or(24);
+    let machine = Try::new();
+    let processors = usize::try_from(machine.machine.cpus).expect("a count");
+    let (vm, mut console) = machine.start(None, false).await;
+    loaded(&vm, &mut console).await;
+    type_line(
+        &vm,
+        &format!("for p in $(seq 0 {}); do /draw $p & done", processors - 1),
+    )
+    .await;
+    console
+        .run(&vm, "sleep 1; pidof draw | wc -w", "drawing")
+        .await;
+    let _ = vm.pause();
+    let state = saved(&vm);
+    let point = machine.copy_of_memory();
+    tokio::task::spawn_blocking(move || drop(vm)).await.unwrap();
+
+    let mut drawn: Vec<std::collections::BTreeMap<(usize, u64), u64>> = Vec::new();
+    let mut took = Vec::new();
+    for copy in 0..copies {
+        let Backing::File(file) = &point else {
+            panic!("the point's memory is a file")
+        };
+        let memory =
+            memory::plain(file.metadata().expect("its size").len()).expect("memory is made");
+        let mut from = &**file;
+        std::io::Seek::seek(&mut from, std::io::SeekFrom::Start(0)).expect("the point's start");
+        std::io::copy(&mut from, &mut &memory).expect("the memory is copied");
+        let began = Instant::now();
+        let (vm, mut console) = machine
+            .start_on(Backing::File(Arc::new(memory)), Some(state.clone()), false)
             .await;
+        took.push(began.elapsed());
+        console.wait(TOLD).await;
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        let first = first_draws(&vm, &mut console, processors).await;
+        println!(
+            "\nvirtax-try: copy {copy} started in {:?} and drew {} numbers after its generation changed",
+            took[copy],
+            first.len()
+        );
         assert!(
-            current.ends_with(source),
-            "the machine keeps time by {current:?}"
+            !first.is_empty(),
+            "copy {copy} drew nothing after its generation changed"
         );
-        let before = uptime(
-            &console
-                .run(
-                    &vm,
-                    "cut -d' ' -f1 /proc/uptime",
-                    &format!("{source}-before"),
-                )
-                .await,
-        );
-        let logged = console
-            .run(&vm, "dmesg | wc -l", &format!("{source}-logged"))
+        drawn.push(first);
+        tokio::task::spawn_blocking(move || drop(vm)).await.unwrap();
+    }
+    let mut same = Vec::new();
+    for (one, ones) in drawn.iter().enumerate() {
+        let values: std::collections::BTreeSet<u64> = ones.values().copied().collect();
+        for (other, others) in drawn.iter().enumerate().skip(one + 1) {
+            for ((processor, count), value) in others {
+                if values.contains(value) {
+                    same.push(format!("copies {one} and {other}: {value:#018x} (processor {processor}, draw {count})"));
+                }
+            }
+        }
+    }
+    let mean = took.iter().sum::<Duration>() / u32::try_from(took.len()).unwrap();
+    println!(
+        "virtax-try: {copies} copies started in {mean:?} on average ({:?} at least, {:?} at most); {} numbers drawn twice",
+        took.iter().min().unwrap(),
+        took.iter().max().unwrap(),
+        same.len()
+    );
+    assert!(same.is_empty(), "drawn by two copies: {}", same.join("; "));
+}
+
+/// How long a machine carried on from a point takes, from its start until
+/// its init is told: what a wake costs, said for the copies it starts.
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "boots a machine with the guest module: needs root, KVM and VIRTAX_TRY_KERNEL, VIRTAX_TRY_ROOT and VIRTAX_TRY_ASLEEP"]
+async fn a_machine_carried_on_from_a_point_is_told_soon_after_it_starts() {
+    virtax_program::logs();
+    let copies: usize = std::env::var("VIRTAX_TRY_COPIES")
+        .ok()
+        .and_then(|copies| copies.parse().ok())
+        .unwrap_or(10);
+    let machine = Try::new();
+    let (vm, mut console) = machine.start(None, false).await;
+    loaded(&vm, &mut console).await;
+    let _ = vm.pause();
+    let state = saved(&vm);
+    let point = machine.copy_of_memory();
+    tokio::task::spawn_blocking(move || drop(vm)).await.unwrap();
+    let mut took = Vec::new();
+    for copy in 0..copies {
+        let Backing::File(file) = &point else {
+            panic!("the point's memory is a file")
+        };
+        let memory =
+            memory::plain(file.metadata().expect("its size").len()).expect("memory is made");
+        let mut from = &**file;
+        std::io::Seek::seek(&mut from, std::io::SeekFrom::Start(0)).expect("the point's start");
+        std::io::copy(&mut from, &mut &memory).expect("the memory is copied");
+        let began = Instant::now();
+        let (vm, mut console) = machine
+            .start_on(Backing::File(Arc::new(memory)), Some(state.clone()), false)
             .await;
-        let logged: usize = logged
-            .split_whitespace()
-            .nth(2)
-            .and_then(|lines| lines.parse().ok())
-            .unwrap_or_else(|| panic!("no count in {logged:?}"));
-        let _ = vm.pause();
-        tokio::time::sleep(asleep).await;
-        let _state = saved(&vm);
-        tokio::time::sleep(asleep).await;
-        vm.resume().expect("the machine resumes");
-        left_out(
-            &format!("on {source}, paused, captured and resumed {asleep:?} later"),
-            before,
-            counted(&vm, &mut console, &format!("{source}-resumed")).await,
-        );
-        tokio::time::sleep(Duration::from_secs(3)).await;
-        let said = console
-            .run(
-                &vm,
-                &format!(
-                    "dmesg | tail -n +{} | grep -iE 'clocksource|tsc|unstable|skew|sched_clock' | tr '\\n' '|'",
-                    logged + 1
-                ),
-                &format!("{source}-watchdog"),
-            )
-            .await;
-        let said = said.splitn(3, ' ').nth(2).unwrap_or_default();
-        println!("virtax-try: on {source}, the kernel said after the pause: {said:?}");
-        assert!(
-            said.is_empty(),
-            "on {source}, the guest saw its clocks disagree after the pause: {said}"
+        console.wait(TOLD).await;
+        took.push(began.elapsed());
+        println!(
+            "\nvirtax-try: copy {copy} was told {:?} after its start",
+            took[copy]
         );
         tokio::task::spawn_blocking(move || drop(vm)).await.unwrap();
     }
+    took.sort();
+    println!(
+        "virtax-try: {copies} copies told {:?} after their start at the median ({:?} at least, {:?} at most)",
+        took[took.len() / 2],
+        took[0],
+        took[took.len() - 1]
+    );
 }

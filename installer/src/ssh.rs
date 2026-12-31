@@ -367,7 +367,7 @@ pub async fn run(target: &str, remote_cmd: &str) -> Result<CommandOutput> {
 }
 
 pub async fn run_stdin(target: &str, remote_cmd: &str, stdin_data: &[u8]) -> Result<CommandOutput> {
-    let mut child = Command::new(client())
+    let child = Command::new(client())
         .args(base_args()?)
         .arg("--")
         .arg(target)
@@ -377,21 +377,34 @@ pub async fn run_stdin(target: &str, remote_cmd: &str, stdin_data: &[u8]) -> Res
         .stderr(Stdio::piped())
         .spawn()
         .with_context(|| format!("failed to spawn ssh for {target}"))?;
+    sent(child, target, stdin_data).await
+}
 
-    if let Some(mut stdin) = child.stdin.take() {
-        stdin
-            .write_all(stdin_data)
-            .await
-            .with_context(|| format!("failed to stream stdin over ssh to {target}"))?;
-    }
-
-    let output = child
-        .wait_with_output()
-        .await
-        .with_context(|| format!("failed waiting on ssh command for {target}"))?;
+/// What `child`, an ssh to `target` whose input and outputs are pipes, did
+/// with `stdin_data`: its output when it ended well, else its own words.
+async fn sent(
+    mut child: tokio::process::Child,
+    target: &str,
+    stdin_data: &[u8],
+) -> Result<CommandOutput> {
+    // The input is written while ssh's output is read: a command that says
+    // more than a pipe holds before it has read all of its input would else
+    // wait on the installer, and the installer on it, for ever. The input's
+    // end is sent once it is written.
+    let stdin = child.stdin.take();
+    let written = async move {
+        match stdin {
+            Some(mut stdin) => stdin.write_all(stdin_data).await,
+            None => Ok(()),
+        }
+    };
+    let (written, output) = tokio::join!(written, child.wait_with_output());
+    let output = output.with_context(|| format!("failed waiting on ssh command for {target}"))?;
 
     let stdout = String::from_utf8_lossy(&output.stdout).into_owned();
     let stderr = String::from_utf8_lossy(&output.stderr).into_owned();
+    // An ssh that ended badly says why in its own words: its input breaking
+    // off then is what followed from it, never the reason.
     if !output.status.success() {
         bail!(
             "ssh command on {target} failed ({}):\nstdout: {}\nstderr: {}",
@@ -400,6 +413,7 @@ pub async fn run_stdin(target: &str, remote_cmd: &str, stdin_data: &[u8]) -> Res
             stderr.trim()
         );
     }
+    written.with_context(|| format!("failed to stream stdin over ssh to {target}"))?;
     Ok(CommandOutput { stdout })
 }
 
@@ -501,6 +515,65 @@ pub fn shell_quote(text: &str) -> String {
 
 #[cfg(test)]
 mod tests {
+    /// What `run_stdin` says of a host the computer's own ssh cannot connect
+    /// to, a port of this computer where nothing listens, sent `input`.
+    fn refused_with(input: &[u8]) -> String {
+        let port = std::net::TcpListener::bind("127.0.0.1:0")
+            .and_then(|listener| listener.local_addr())
+            .expect("a port")
+            .port();
+        let target = format!("ssh://127.0.0.1:{port}");
+        let said = tokio::runtime::Runtime::new()
+            .expect("a runtime")
+            .block_on(super::run_stdin(&target, "sh -s", input));
+        match said {
+            Ok(_) => panic!("nothing listens there"),
+            Err(said) => format!("{said:#}"),
+        }
+    }
+
+    #[cfg_attr(windows, ignore = "a stand-in for ssh run by sh")]
+    #[test]
+    fn a_command_that_says_more_than_a_pipe_holds_before_it_reads_its_input_ends() {
+        let said = tokio::runtime::Runtime::new()
+            .expect("a runtime")
+            .block_on(async {
+                let child = tokio::process::Command::new("sh")
+                    .arg("-c")
+                    .arg("head -c 200000 /dev/zero; cat >/dev/null")
+                    .stdin(std::process::Stdio::piped())
+                    .stdout(std::process::Stdio::piped())
+                    .stderr(std::process::Stdio::piped())
+                    .kill_on_drop(true)
+                    .spawn()
+                    .expect("sh runs");
+                tokio::time::timeout(
+                    std::time::Duration::from_secs(30),
+                    super::sent(child, "a stand-in", &vec![b'#'; 1 << 20]),
+                )
+                .await
+            });
+        let said = said.expect(
+            "the input is written while the output is read: neither waits on the other for ever",
+        );
+        assert_eq!(said.expect("the stand-in ends well").stdout.len(), 200_000);
+    }
+
+    #[cfg_attr(windows, ignore = "the computer's own ssh, as Linux and macOS have it")]
+    #[test]
+    fn a_host_ssh_cannot_connect_to_is_said_in_ssh_s_words_whatever_is_sent() {
+        for (input, what) in [
+            (b"true\n".to_vec(), "a small input"),
+            (vec![b'#'; 1 << 20], "one larger than a pipe holds"),
+        ] {
+            let said = refused_with(&input);
+            assert!(
+                said.contains("Connection refused") && !said.contains("Broken pipe"),
+                "{what}: {said}"
+            );
+        }
+    }
+
     #[cfg(windows)]
     use super::base_args;
     use super::{client, tunnel_args};

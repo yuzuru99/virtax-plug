@@ -9,6 +9,8 @@ OOMScoreAdjust=-900
 Type=simple
 Environment=VIRTAX_LOG=info
 StateDirectory=virtax/control
+StateDirectoryMode=0700
+UMask=0077
 ExecStart=/usr/local/bin/virtax-control --config /etc/virtax/control.toml
 Restart=on-failure
 RestartSec=2s

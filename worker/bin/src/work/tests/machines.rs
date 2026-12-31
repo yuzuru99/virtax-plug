@@ -785,6 +785,7 @@ fn lone_machine(state: &mut State, id: &str, point: Option<&str>) {
                     firmware: "/firmware.fd".into(),
                 },
                 taken: Some(crate::state::Taken {
+                    of: None,
                     on: "worker-0".into(),
                     state: Saved(Vec::new()),
                     memory: Vec::new(),

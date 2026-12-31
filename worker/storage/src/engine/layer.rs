@@ -183,6 +183,11 @@ pub struct Layer {
     /// Of those, lent to a checkpoint for its place.
     borrowed_for_checkpoints: std::sync::atomic::AtomicU64,
     escapes: std::sync::atomic::AtomicU64,
+    /// Checkpoint slots written, and of those copies of the newest into the
+    /// other slot; and the bytes of both.
+    slot_writes: std::sync::atomic::AtomicU64,
+    slot_copies: std::sync::atomic::AtomicU64,
+    slot_bytes: std::sync::atomic::AtomicU64,
     /// When each write that waits now began to (ms since the epoch), and how
     /// many began then: the oldest is the age a caller is told (see
     /// `waiting_for`). Each is kept by the write's `Stamp`, and gone with it.
@@ -431,6 +436,10 @@ struct Checkpoints {
     at: u64,
     replayed_from: u64,
     pending: Option<Snapshot>,
+    /// The newest checkpoint written, until it is written into the other
+    /// slot too: then both slots begin where it does, and what lies dead
+    /// below it goes back, as a single slot's give-back would.
+    copy: Option<Snapshot>,
     places: [BTreeMap<u32, PoolPlace>; 2],
     refs: [Option<Refs>; 2],
 }
@@ -635,6 +644,11 @@ pub struct LogStats {
     /// How many of the guest's writes waited the longest a write waits for
     /// the log to come within its bound, and went on over it.
     pub escapes: u64,
+    /// Checkpoint slots written so far, the copies among them, and their
+    /// bytes.
+    pub slot_writes: u64,
+    pub slot_copies: u64,
+    pub slot_bytes: u64,
     pub throttled: bool,
     /// Whether the last segment the push asked for was refused.
     pub short: bool,
@@ -840,6 +854,9 @@ impl Layer {
             borrowed: std::sync::atomic::AtomicU64::new(0),
             borrowed_for_checkpoints: std::sync::atomic::AtomicU64::new(0),
             escapes: std::sync::atomic::AtomicU64::new(0),
+            slot_writes: std::sync::atomic::AtomicU64::new(0),
+            slot_copies: std::sync::atomic::AtomicU64::new(0),
+            slot_bytes: std::sync::atomic::AtomicU64::new(0),
             waits_began: Mutex::new(BTreeMap::new()),
             queued: Mutex::new(Vec::new()),
             knows_all: std::sync::atomic::AtomicBool::new(false),
@@ -914,6 +931,43 @@ impl Layer {
         match self.store.sync_failed() {
             true => self.log().pushed,
             false => 0,
+        }
+    }
+
+    /// Where a machine's read of `len` bytes from `at` lies in a part of the
+    /// copy whose sync failed that the pool does not have all of yet: the
+    /// end the push must reach before the read is read from the pool. None
+    /// otherwise, at once and with no lock, unless a sync of the copy failed.
+    pub fn awaits_push(&self, at: u64, len: u64) -> Option<u64> {
+        if !self.store.failed_in(at, len) {
+            return None;
+        }
+        let end = at + len;
+        (self.log().pushed < end).then_some(end)
+    }
+
+    /// Waits until the push has put the log through `end`, or `until`: for a
+    /// machine's read of a part whose sync failed, which waits holding none
+    /// of the layer's read guards (the push's give-back and let-go take them
+    /// for writing). Why not, when the layer is lost meanwhile (the push
+    /// found the part no longer as written), dropped, or the wait ran out.
+    pub fn wait_for_push(&self, end: u64, until: Instant) -> Result<(), NotPushed> {
+        let mut log = self.log();
+        loop {
+            if let Some(why) = self.lost() {
+                return Err(NotPushed::Lost(why.to_owned()));
+            }
+            if log.pushed >= end {
+                return Ok(());
+            }
+            let now = Instant::now();
+            if now >= until || log.dropped {
+                return Err(NotPushed::Waited);
+            }
+            log = match self.changed.wait_timeout(log, until - now) {
+                Ok((log, _)) => log,
+                Err(poisoned) => poisoned.into_inner().0,
+            };
         }
     }
 
@@ -1702,6 +1756,9 @@ impl Layer {
             checkpoint_segments,
             pinned,
             escapes: self.escapes.load(std::sync::atomic::Ordering::Relaxed),
+            slot_writes: self.slot_writes.load(std::sync::atomic::Ordering::Relaxed),
+            slot_copies: self.slot_copies.load(std::sync::atomic::Ordering::Relaxed),
+            slot_bytes: self.slot_bytes.load(std::sync::atomic::Ordering::Relaxed),
             short: self.short.load(std::sync::atomic::Ordering::Acquire),
             owed: self.owed.load(std::sync::atomic::Ordering::Acquire),
             borrowed: self.borrowed.load(std::sync::atomic::Ordering::Acquire),
@@ -3614,6 +3671,12 @@ fn checkpoint(shared: &Arc<Shared>, layer: &Arc<Layer>, pushed: u64) {
     checkpoint_turn(shared, layer, pushed);
 }
 
+/// One give-back turn of `layer`: a test's.
+#[cfg(feature = "testing")]
+pub(super) fn give_back_turn(shared: &Arc<Shared>, layer: &Arc<Layer>) {
+    give_back(shared, layer);
+}
+
 /// One checkpoint's turn of `layer`, at what its log has pushed: a test's.
 #[cfg(feature = "testing")]
 pub(super) fn checkpoint_turn_at_pushed(shared: &Arc<Shared>, layer: &Arc<Layer>) {
@@ -3623,6 +3686,7 @@ pub(super) fn checkpoint_turn_at_pushed(shared: &Arc<Shared>, layer: &Arc<Layer>
 
 /// One checkpoint's turn of `layer`, whose log is pushed to `pushed`.
 pub(super) fn checkpoint_turn(shared: &Arc<Shared>, layer: &Arc<Layer>, pushed: u64) {
+    copy_newest(shared, layer);
     let begun = {
         let log = layer.log();
         if log.phase != Phase::Live || log.dropped || log.released {
@@ -3653,6 +3717,10 @@ pub(super) fn checkpoint_turn(shared: &Arc<Shared>, layer: &Arc<Layer>, pushed: 
         // has room to spare, and one per prefix or bucket is kept too.
         // Only a layer that wrote since: a fresh one that wrote nothing has
         // nothing to give back.
+        // The other slot is brought to the newest checkpoint by copying it as
+        // it is (`copy_newest`), never by a checkpoint of its own: one taken
+        // afresh would be one more end the push must reach first, at a full
+        // pool the one it cannot.
         let wanted = log.end.saturating_sub(held.at) >= gap
             || ((throttled || short) && log.end > held.at.max(BLOCK_U64));
         let due = wanted;
@@ -3726,10 +3794,82 @@ pub(super) fn checkpoint_turn(shared: &Arc<Shared>, layer: &Arc<Layer>, pushed: 
             // this one while it waited: the idle look asks once more, and the
             // next is taken, or said not wanted.
             held.held_back = shared.pools.checkpoints_apart().is_some();
+            held.copy = Some(snapshot);
+            drop(held);
+            copy_newest(shared, layer);
         }
         Err(error) => {
             tracing::warn!(layer = %layer.name, %error, "a checkpoint of the layer's log was not written; trying again later");
             layer.checkpoints().pending = Some(snapshot);
+        }
+    }
+}
+
+/// Writes the newest checkpoint into the other slot as it is, once the
+/// pools' least time apart allows: then both slots begin where the newest
+/// does, and what is dead below it goes back now, as a single slot's
+/// give-back would free it, with no snapshot, no push past the log's end and
+/// no new place. Asked at every checkpoint turn and while the push waits for
+/// a segment.
+pub(super) fn copy_newest(shared: &Arc<Shared>, layer: &Arc<Layer>) {
+    #[cfg(feature = "testing")]
+    if shared
+        .copies_held
+        .load(std::sync::atomic::Ordering::Acquire)
+    {
+        return;
+    }
+    {
+        let log = layer.log();
+        if log.phase != Phase::Live || log.dropped || log.released {
+            return;
+        }
+    }
+    let snapshot = {
+        let mut held = layer.checkpoints();
+        let Some(copy) = held.copy.as_ref() else {
+            return;
+        };
+        // One the log has a newer checkpoint than: nothing to copy. On a
+        // store that keeps slot writes apart nothing waits on the copy (what
+        // is given back there lies below the newest slot), and its turns
+        // are kept for checkpoints of their own.
+        if copy.end != held.at || shared.pools.checkpoints_apart().is_some() {
+            held.copy = None;
+            return;
+        }
+        if soon(shared, &held) {
+            held.held_back = true;
+            return;
+        }
+        held.begun = Some(Instant::now());
+        held.copy.take()
+    };
+    let Some(snapshot) = snapshot else {
+        return;
+    };
+    match write_checkpoint(shared, layer, &snapshot) {
+        Ok(slot) => {
+            tracing::debug!(layer = %layer.name, at = snapshot.end, slot, "the newest checkpoint is written into the other slot too");
+            layer
+                .slot_copies
+                .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            let ordinals = referenced(&snapshot.extents, shared.segment);
+            let mut held = layer.checkpoints();
+            held.next_slot = 1 - slot;
+            held.refs[usize::from(slot)] = Some(Refs {
+                at: snapshot.end,
+                ordinals,
+            });
+            drop(held);
+            give_back(shared, layer);
+        }
+        Err(error) => {
+            tracing::warn!(layer = %layer.name, %error, "the newest checkpoint was not written into the other slot; trying again later");
+            let mut held = layer.checkpoints();
+            if held.copy.is_none() {
+                held.copy = Some(snapshot);
+            }
         }
     }
 }
@@ -3765,6 +3905,21 @@ fn end_failed_tail(layer: &Layer, log: &mut Log, segment: u64) -> bool {
         .push(tail);
     log.end = (u64::from(tail) + 1) * segment + BLOCK_U64;
     true
+}
+
+/// How long a machine's read of a part whose sync failed waits for the push
+/// to put it in the pool: within a guest's own block timeout.
+pub const FAILED_READ_WAITS: Duration = Duration::from_secs(10);
+
+/// Why a machine's read of a part whose sync failed is not answered.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum NotPushed {
+    /// The layer can go on here no more: the push found the part no longer
+    /// as written.
+    Lost(String),
+    /// The push did not put it in the pool within [`FAILED_READ_WAITS`], or
+    /// the layer was let go meanwhile.
+    Waited,
 }
 
 /// The parts of `layer`'s copy that failed a sync and that the push has not
@@ -3875,6 +4030,12 @@ fn write_checkpoint(
     layout.write(&places, 0, &stream, SegmentKind::Checkpoint)?;
     let all: Vec<&PoolPlace> = places.values().collect();
     flush_all(&all, mark)?;
+    layer
+        .slot_writes
+        .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    layer
+        .slot_bytes
+        .fetch_add(stream.len() as u64, std::sync::atomic::Ordering::Relaxed);
     let path = local_slot(layer.store.dir(), slot);
     let temporary = layer.store.dir().join(format!("checkpoint-{slot}.new"));
     let local = fs::File::create(&temporary)
@@ -3929,6 +4090,12 @@ pub fn push(shared: &Arc<Shared>, layer: &Arc<Layer>) {
                     let why = why.to_owned();
                     drop(log);
                     let _ = lose(shared, layer, why);
+                    return;
+                }
+                #[cfg(feature = "testing")]
+                if super::engine::lost_untold(&layer.name) {
+                    drop(log);
+                    let _ = lose(shared, layer, "lost for a test".to_owned());
                     return;
                 }
                 if log.held && !log.dropped {
@@ -4721,10 +4888,24 @@ fn give_back(shared: &Arc<Shared>, layer: &Arc<Layer>) {
     }
     let candidates: Vec<u32> = {
         let held = layer.checkpoints();
-        let Some(newest) = held.refs.iter().flatten().max_by_key(|refs| refs.at) else {
-            return;
+        // On a store that keeps no time between slot writes: only once both
+        // slots hold a checkpoint, and only below where the older one begins,
+        // named by neither, so that an open that finds the newer slot not
+        // whole replays from the other and finds every segment that replay
+        // reads. On a store that keeps slot writes apart, the older slot
+        // trails by that time, and holding what lies between would hold the
+        // log over its bound: below the newest slot there, named by it.
+        let spaced = shared.pools.checkpoints_apart().is_some();
+        let slots: Vec<&Refs> = match (&held.refs, spaced) {
+            ([Some(one), Some(other)], false) => vec![one, other],
+            (refs, true) => match refs.iter().flatten().max_by_key(|refs| refs.at) {
+                Some(newest) => vec![newest],
+                None => return,
+            },
+            (_, false) => return,
         };
-        let before = layer.store.ordinal(newest.at);
+        let older = slots.iter().map(|slot| slot.at).min().unwrap_or(0);
+        let before = layer.store.ordinal(older);
         let before = layer
             .kept_from(before)
             .map_or(before, |kept| kept.min(before));
@@ -4741,7 +4922,7 @@ fn give_back(shared: &Arc<Shared>, layer: &Arc<Layer>) {
             .filter(|ordinal| {
                 !given_back.contains(ordinal)
                     && !live.contains(ordinal)
-                    && !newest.ordinals.contains(ordinal)
+                    && !slots.iter().any(|slot| slot.ordinals.contains(ordinal))
                     && (layer.store.has_ordinal(*ordinal).unwrap_or(true)
                         || layer.store.place(*ordinal).is_some())
             })
@@ -4961,6 +5142,12 @@ fn log_place(
             .starved
             .store(true, std::sync::atomic::Ordering::Release);
         layer.judge();
+        // While the push waits for a place, the newest checkpoint is copied
+        // into the other slot once it may be: what that frees may be the
+        // place it waits for.
+        if for_room {
+            copy_newest(shared, layer);
+        }
         let (stopped, room_back) = match for_room {
             true => shared.pause_for_room(rooms_seen, wait),
             false => (shared.pause(wait), false),
@@ -5571,7 +5758,7 @@ fn lost_here(shared: &Shared, layer: &Layer, ordinal: u32, torn: u64) -> EngineE
 
 /// Layer `layer` can go on here no more, for `why`: it is lost here, its
 /// volumes are served here no longer, and the worker is told why, once.
-fn lose(shared: &Shared, layer: &Layer, why: String) -> EngineError {
+pub(super) fn lose(shared: &Shared, layer: &Layer, why: String) -> EngineError {
     if layer.lost.set(why.clone()).is_ok() {
         layer.changed.notify_all();
         shared.lost(&layer.name, &why);

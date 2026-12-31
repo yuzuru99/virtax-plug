@@ -171,10 +171,26 @@ impl Trial {
             .collect()
     }
 
+    /// The arguments of each copy started, once `times` have started and the
+    /// worker has written the pid of the newest: a copy runs, and says it was
+    /// started, a moment before the worker writes its pid.
     async fn until_started(&self, times: usize) -> Vec<String> {
+        self.until(times, true).await
+    }
+
+    /// The arguments of each copy started, once `times` have started, the
+    /// newest's pid written or not: for a copy that ends as it starts.
+    async fn until_ran(&self, times: usize) -> Vec<String> {
+        self.until(times, false).await
+    }
+
+    async fn until(&self, times: usize, recorded: bool) -> Vec<String> {
         for _ in 0..1000 {
             let started = self.started("args");
-            if started.len() >= times {
+            let written = self
+                .pid()
+                .is_some_and(|pid| self.out.join(format!("args.{pid}")).exists());
+            if started.len() >= times && (written || !recorded) {
                 return started;
             }
             tokio::time::sleep(Duration::from_millis(20)).await;
@@ -286,7 +302,7 @@ async fn a_host_service_that_ends_is_started_again() {
     trial
         .hosts()
         .keep(&[trial.service(r#", END = "yes""#)], &stop);
-    trial.until_started(2).await;
+    trial.until_ran(2).await;
     stop.cancel();
 }
 
@@ -815,8 +831,17 @@ fn a_host_service_s_files_are_kept_only_once_made_safe() {
 fn as_the_services_user<T: Send + 'static>(
     act: impl FnOnce() -> T + Send + 'static,
 ) -> std::thread::JoinHandle<T> {
+    as_user(NOBODY, act)
+}
+
+/// Runs `act` on a thread of its own as the user and group `id`, with no
+/// other group.
+fn as_user<T: Send + 'static>(
+    id: u32,
+    act: impl FnOnce() -> T + Send + 'static,
+) -> std::thread::JoinHandle<T> {
     std::thread::spawn(move || {
-        let nobody = libc::c_long::from(NOBODY);
+        let nobody = libc::c_long::from(id);
         // SAFETY: the raw calls change this thread's credentials alone, which
         // is what is wanted; none touches memory.
         unsafe {
@@ -923,8 +948,9 @@ fn handed(pid: u32, fd: u32) -> PathBuf {
 }
 
 /// What only the worker may change in a service's directory is its own: the
-/// directory, its config (of the service's group), its log, the directory of
-/// its socket (of the service's group); the files alone are the service's.
+/// directory (of the service's group, entered by its user alone), its config
+/// (of the service's group), its log, the directory of its socket (of the
+/// service's group); the files alone are the service's.
 fn laid_out(directory: &Path) {
     let of = |name: &str| fs::symlink_metadata(directory.join(name)).unwrap();
     let owned = |found: &fs::Metadata| {
@@ -936,7 +962,7 @@ fn laid_out(directory: &Path) {
     };
     assert_eq!(
         owned(&fs::symlink_metadata(directory).unwrap()),
-        (0, 0, 0o755)
+        (0, NOBODY, 0o750)
     );
     assert!(of("config.json").is_file());
     assert_eq!(owned(&of("config.json")), (0, NOBODY, 0o640));
@@ -2590,4 +2616,93 @@ async fn a_copy_that_ends_while_its_registry_holds_the_try_is_seen_to_end_at_onc
     assert!(seen, "its end is seen while the registry holds the try");
     trial.until_started(2).await;
     again.cancel();
+}
+
+/// The way to each host service's own directory is passed through by its
+/// user and never listed: the directory of them all is 0711 from the
+/// worker's start, whatever the worker's own umask, and what holds it is
+/// left as it was.
+#[tokio::test]
+async fn the_way_to_each_host_service_s_directory_is_passed_through_and_never_listed() {
+    let trial = Trial::new();
+    let before = fs::metadata(trial.place.path())
+        .unwrap()
+        .permissions()
+        .mode();
+    let stop = CancellationToken::new();
+    trial.hosts().keep(&[], &stop);
+    let mode = fs::metadata(trial.place.path().join("host"))
+        .map(|found| found.permissions().mode() & 0o7777);
+    assert_eq!(mode.ok(), Some(0o711));
+    assert_eq!(
+        fs::metadata(trial.place.path())
+            .unwrap()
+            .permissions()
+            .mode(),
+        before,
+        "what holds it is left as it was"
+    );
+    stop.cancel();
+}
+
+/// Another user of the host than a service's own, another service's among
+/// them.
+const SOMEONE_ELSE: u32 = 65_533;
+
+/// A service run as its own user reaches its files, its directory to keep
+/// things in and the socket it is answered on; any other user of the host,
+/// another service's, can enter neither its directory nor list the
+/// directory of them all.
+#[tokio::test]
+#[ignore = "needs root: ./check runs it with sudo"]
+async fn as_root_a_service_reaches_what_is_its_own_and_no_other_user_enters_its_directory() {
+    let trial = as_root_trial();
+    let mut hosts = Arc::into_inner(trial.hosts_as(Arc::new(Nobody))).unwrap();
+    hosts.answering = Some(super::super::hosted::Answering {
+        who: Arc::new(|_| None),
+        sockets: Arc::default(),
+    });
+    let stop = CancellationToken::new();
+    Arc::new(hosts).keep(&[trial.service("")], &stop);
+    trial.until_started(1).await;
+    assert_eq!(trial.started("uid")[0].trim(), NOBODY.to_string());
+    let directory = trial.directory();
+    let socket = directory.join("hosted/worker.sock");
+    for _ in 0..100 {
+        if socket.exists() {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    let (data, at) = (directory.join("data"), socket.clone());
+    let own = as_the_services_user(move || {
+        (
+            fs::read_dir(&data).is_ok(),
+            std::os::unix::net::UnixStream::connect(&at).is_ok(),
+        )
+    })
+    .join()
+    .unwrap();
+    assert_eq!(
+        own,
+        (true, true),
+        "its directory to keep things in, and its socket"
+    );
+    let (root, theirs, files) = (
+        trial.place.path().join("host"),
+        directory.clone(),
+        directory.join("files"),
+    );
+    let other = as_user(SOMEONE_ELSE, move || {
+        [&root, &theirs, &files]
+            .map(|path| fs::read_dir(path).map(|_| ()).map_err(|error| error.kind()))
+    })
+    .join()
+    .unwrap();
+    assert_eq!(
+        other,
+        [Err(std::io::ErrorKind::PermissionDenied); 3],
+        "the directory of them all is not listed, and the service's own is not entered"
+    );
+    stop.cancel();
 }
