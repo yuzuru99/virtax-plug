@@ -6,6 +6,8 @@
 
 <p align="center"><a href="https://youtu.be/fmyaAXSoJ8w">Watch it in 98 seconds</a>. One house is one machine, one lit window is one write that reached the disk.<br>The terminal in it is the real tool, recorded on our servers.</p>
 
+<p align="center">Runs on Virtax <b>0.1.26</b>, <b>0.1.27</b>, <b>0.1.28</b> and <b>0.1.29</b> (<a href="#which-virtax-it-runs-on">which branch for which</a>).</p>
+
 [Virtax](README.virtax.md) can freeze a running machine and start as many copies of it as you like. **Plug lets you do that in the middle of a disk request.** You write the disk, or another device, as an ordinary program, and it forks along with its machine. The request it was working on comes along too, and every copy can end it in its own way.
 
 ```
@@ -28,7 +30,7 @@ So we asked real programs a rude question: *you said it was saved, but what if t
 
 The first two are known. SQLite's documentation [offers `EXTRA`](https://www.sqlite.org/pragma.html#pragma_synchronous) for exactly this, and git's mailing list has talked of its empty objects for years. But nobody told our tool. It ran `git commit` and cut the power.
 
-**Read on:** [one flush, 64 endings](#one-flush-64-endings) · [write a device](#write-a-device) · [it even moves](#it-even-moves) · [does it hold?](#does-it-hold) · [under the hood](#under-the-hood) · [what is new](#what-is-new) · [run it](#run-it) · [limits](#what-it-does-not-do)
+**Read on:** [one flush, 64 endings](#one-flush-64-endings) · [write a device](#write-a-device) · [it even moves](#it-even-moves) · [does it hold?](#does-it-hold) · [under the hood](#under-the-hood) · [what is new](#what-is-new) · [run it](#run-it) · [which Virtax](#which-virtax-it-runs-on) · [limits](#what-it-does-not-do)
 
 ## One flush, 64 endings
 
@@ -249,13 +251,27 @@ With `VIRTAX_API` and `VIRTAX_API_KEY` set as in the last step of Virtax's page,
 
 A cluster with our first build of Plug, from before 31 December, comes along too. Only machines and points that have a program's device do not, because that build kept them in another form: `device/install` names them and changes nothing until they are gone.
 
-**On another release.** Plug goes on Virtax 0.1.26 and later. The main branch is on **0.1.29**, and takes an older cluster there. For a newer release, or to stay on an older one, `device/onto` makes the same thing on that release, in a directory beside this one:
+### Which Virtax it runs on
+
+| Virtax | Plug for it | |
+|---|---|---|
+| **0.1.29** | the `main` branch | installed and tested, takes an older cluster there |
+| **0.1.28** | the `virtax-0.1.28` branch | installed and tested |
+| **0.1.27** | the `virtax-0.1.27` branch | installed and tested |
+| **0.1.26** | the `virtax-0.1.26` branch | installed and tested |
+| newer than 0.1.29 | not yet | Plug needs an update of its own for each release of Virtax |
+
+Plug changes Virtax itself, so a new Virtax does not have it until we have put it there and tested it. A cluster with Plug stays on its release until then. `device/install` looks at what the servers have, and refuses one whose Virtax is newer than its own before it changes anything.
+
+`device/onto` makes Plug for another release, in a directory beside this one:
 
 ```sh
 device/onto 0.1.27                   # in ../virtax-plug-0.1.27: build and install from there
 ```
 
-For 0.1.26 to 0.1.28 it takes a branch of this repository. For one that came later, after `./setup --release` here, it fetches the release from Virtax, makes Plug's change to it, and has the compiler look at the result. If that release changed the very lines Plug changes, it stops and names them.
+For 0.1.26 to 0.1.28 it takes the branch. For a release newer than this table, after `./setup --release` here, it fetches the release from Virtax, makes Plug's change to it, and has the compiler look at the result. If that release changed the very lines Plug changes, it stops and names them. What it makes compiles, but we have not tested it.
+
+### Try it
 
 Now break something:
 
@@ -297,6 +313,7 @@ Virtax's own tests pass with the change on 0.1.29: 292 of the monitor and 115 th
 - A program not made with `virtax-device` finishes what it took before it gives its state, as vhost-user says it must. It forks, but not in the middle of a request.
 - At a move the machine stands still for as long as it takes to send that state too: 17 to 23 ms with a device that has little to say, as without one, and about 290 ms with 16 MiB.
 - The Rust SDK, `vx` and the API know such devices. The Python and TypeScript SDKs do not yet.
+- It does not follow Virtax by itself: [each release needs an update of Plug](#which-virtax-it-runs-on).
 - x86-64 only so far. Nothing in it is of one architecture, but it ran on no other.
 
 ## License
