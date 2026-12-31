@@ -1244,7 +1244,7 @@ async fn rules_followed(
         }
         Some(key) => {
             for node in &spec.control {
-                match crate::control_api::rules_of(node, key).await {
+                match crate::control_api::agreed_rules(node, key).await {
                     Ok(rules) => agreed = highest(agreed, rules),
                     Err(error) => unasked.push((node.name.clone(), format!("{error:#}"))),
                 }

@@ -1,64 +1,360 @@
-#!/bin/sh
-# Puts this repository's build in place of the Virtax on this host, a cluster
-# of one, and lists the fickle disk. What was there is kept beside it, as
-# NAME.before, but its state is not: the cluster takes up this build's rules
-# within seconds, and the release does not read them. A machine ends with its
-# monitor, which is of the build too: this changes nothing while one runs here.
-set -eu
-fail() {
-    echo "device/install: $*" >&2
-    exit 1
-}
-[ "$(id -u)" = 0 ] || fail "it changes this host's Virtax: run it as root"
-here=$(cd "$(dirname "$0")/.." && pwd)
-built=${CARGO_TARGET_DIR:-$here/target}/release
-release=$(cat "$here/device/release")
-roles="control worker ingress"
-bin=/usr/local/bin
-devices=/usr/lib/virtax/devices
-ours="$bin/virtax-control $bin/virtax-worker $bin/virtax-vmm $bin/virtax-ingress $bin/vx
-    $bin/powercut $bin/ledger $devices/fickle"
+#!/usr/bin/env python3
+"""Installs Virtax with Plug on the servers of a cluster file, or puts Plug on
+the Virtax they have.
 
-# A machine's monitor has its virtual machine open; one started ahead of its
-# machine has none yet.
-none_runs() {
-    for monitor in $(pgrep -x virtax-vmm); do
-        if ls -l "/proc/$monitor/fd" 2> /dev/null | grep -q 'anon_inode:kvm-vm'; then
-            fail "a machine runs here, and would lose its power: stop it first (vx machine list, vx machine stop)"
-        fi
-    done
-}
+    device/install CLUSTER.TOML [ARGUMENTS OF virtax-install up]
 
-# A build goes on the release it was made from: what the installer laid down
-# beside the programs is that release's.
-for role in $roles; do
-    has=$(head -n 1 "/var/lib/virtax/installed-server-version-$role" 2> /dev/null || true)
-    [ -n "$has" ] || fail "there is no Virtax ($role) on this host: install $release first (README, Run it)"
-    [ "$has" = "$release" ] || fail "this host's Virtax ($role) is $has, and this build goes on $release: device/onto $has makes the one for it"
-done
-for place in $ours; do
-    [ -x "$built/${place##*/}" ] || fail "$built/${place##*/} is not there: build it first"
-done
-none_runs
+CLUSTER.TOML is the file virtax-install takes, and this does what
+`virtax-install up CLUSTER.TOML` does, with a release that has Plug in place of
+the one the file names: on servers that have nothing, on a cluster that runs
+Virtax, and on one that runs Plug on an older release. Run it where you would
+run virtax-install, on Linux, once this repository is built.
 
-trap 'rm -f $(printf "%s.new " $ours); systemctl start virtax-storage virtax-control virtax-worker virtax-ingress' EXIT
-for place in $ours; do
-    install -D -m 755 "$built/${place##*/}" "$place.new"
-done
-systemctl stop virtax-worker virtax-ingress
-none_runs
-for place in $ours; do
-    [ ! -e "$place" ] || [ -e "$place.before" ] || cp -p "$place" "$place.before"
-    mv "$place.new" "$place"
-done
-install -D -m 644 "$here/device/programs/fickle.toml" /etc/virtax/devices/fickle.toml
-ln -sf "$devices/fickle" "$bin/fickle"
-# A cluster of one waits for no other node before it takes up the rules.
-for role in $roles; do
-    grep -q '^raise_after' "/etc/virtax/$role.toml" ||
-        sed -i '0,/^\[common\]$/s//[common]\nraise_after = 10/' "/etc/virtax/$role.toml"
-done
-pkill -x virtax-vmm || true
-systemctl restart virtax-control virtax-storage
-systemctl start virtax-worker virtax-ingress
-echo "done: within a minute, $bin/vx node list shows fickle at the worker"
+The release is Virtax's own, the one in device/release, with the programs built
+here in place of its own and those of device/programs beside them. It is served
+from here while virtax-install runs, to each server through its ssh connection:
+nothing listens on a network. The rest a server takes from Virtax itself.
+
+A cluster that has Virtax takes up Plug's rules once every server has Plug,
+10 seconds later unless the file sets cluster.raise_after. There is no way back
+from them.
+"""
+
+import contextlib
+import gzip
+import hashlib
+import http.server
+import io
+import json
+import os
+import re
+import shutil
+import subprocess
+import sys
+import tarfile
+import tempfile
+import threading
+import tomllib
+import urllib.request
+
+VIRTAX = "https://storage.googleapis.com/virtax-releases"
+HERE = os.path.dirname(os.path.dirname(os.path.realpath(__file__)))
+BUILT = os.path.join(os.environ.get("CARGO_TARGET_DIR") or os.path.join(HERE, "target"), "release")
+KEPT = os.path.join(os.path.dirname(BUILT), "plug-release")
+LISTED = os.path.join(HERE, "device/programs")
+SERVER, GUEST = "virtax-server-linux-x86_64.tar.gz", "virtax-guest-x86_64.tar.gz"
+INSTALLER = "virtax-install-linux-x86_64"
+# What the fickle.toml of the builds before this installer was.
+FIRST = "dd58cca3729fcd7f48bc8b6b7e1c3c6baf5365368b312b14022e6315634454b6"
+OURS = ["virtax-control", "virtax-worker", "virtax-vmm", "virtax-ingress"]
+
+
+def fail(why):
+    sys.exit(f"device/install: {why}")
+
+
+def say(what):
+    print(f"device/install: {what}", flush=True)
+
+
+def digest(path):
+    with open(path, "rb") as file:
+        return hashlib.file_digest(file, "sha256").hexdigest()
+
+
+def built(name):
+    path = os.path.join(BUILT, name)
+    if not os.access(path, os.X_OK):
+        fail(f"{path} is not there: build it first (README, Run it)")
+    return path
+
+
+def programs():
+    """The files of the programs of device/programs, by their names there: each
+    listing, and the program it names."""
+    files = {}
+    for name in sorted(os.listdir(LISTED)):
+        if name.endswith(".toml") and name != "Cargo.toml":
+            files[name] = os.path.join(LISTED, name)
+            with open(files[name], "rb") as listing:
+                program = os.path.basename(tomllib.load(listing)["command"][0])
+            files[program] = built(program)
+    return files
+
+
+def official(base, name, total=None):
+    """A file of Virtax's release `base`, checked against `total` when it is
+    given, and kept."""
+    path = os.path.join(KEPT, "virtax", base, name)
+    if total and os.path.exists(path) and digest(path) == total:
+        return path
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    try:
+        with urllib.request.urlopen(f"{VIRTAX}/releases/{base}/{name}") as answer:
+            with open(path + ".new", "wb") as file:
+                shutil.copyfileobj(answer, file)
+    except OSError as error:
+        fail(f"Virtax's release {base} is not had: {name}: {error}")
+    if total and digest(path + ".new") != total:
+        fail(f"{name} of Virtax's release {base} is not what its SHA256SUMS says")
+    os.replace(path + ".new", path)
+    return path
+
+
+class Release:
+    """Virtax's release `base` with Plug: its files in `at`, made once for
+    what is built here."""
+
+    def __init__(self, base):
+        self.base = base
+        self.sums = {}
+        with open(official(base, "SHA256SUMS")) as file:
+            for line in file:
+                total, name = line.split()
+                self.sums[name.lstrip("*")] = total
+        self.swapped = {f"./bin/{name}": built(name) for name in OURS}
+        self.added = {f"./devices/{name}": path for name, path in programs().items()}
+        inside = "".join(name + digest(path) for name, path in {**self.swapped, **self.added}.items())
+        self.version = f"{base}-plug.{hashlib.sha256(inside.encode()).hexdigest()[:8]}"
+        self.at = os.path.join(KEPT, self.version)
+        if not os.path.isdir(self.at):
+            self.make()
+
+    def theirs_of(self, name):
+        if name not in self.sums:
+            fail(f"Virtax's release {self.base} has no {name}")
+        return official(self.base, name, self.sums[name])
+
+    def make(self):
+        say(f"making release {self.version}")
+        making = os.path.join(KEPT, "making")
+        shutil.rmtree(making, ignore_errors=True)
+        os.mkdir(making)
+        repacked(self.theirs_of(SERVER), os.path.join(making, SERVER), swapped=self.swapped)
+        repacked(self.theirs_of(GUEST), os.path.join(making, GUEST), added=self.added)
+        with open(self.theirs_of("manifest.json")) as file:
+            manifest = json.load(file)
+        said = subprocess.run([built("virtax-control"), "applies"], capture_output=True, text=True, check=True)
+        needs = subprocess.run(
+            [os.path.join(HERE, "release/glibc-needed"), *self.swapped.values(),
+             *(path for path in self.added.values() if os.access(path, os.X_OK))],
+            capture_output=True, text=True, check=True,
+        ).stdout.strip()
+        for key in ("commit", "source_ref", "cluster"):
+            manifest.pop(key, None)
+        manifest |= {"version": self.version, "applies": json.loads(said.stdout), "glibc": needs}
+        if "architectures" in manifest:
+            manifest["architectures"] = {"x86-64": manifest["architectures"]["x86-64"] | {"glibc": needs}}
+        with open(os.path.join(making, "manifest.json"), "w") as file:
+            json.dump(manifest, file, indent=2)
+        sums = self.sums | {name: digest(os.path.join(making, name)) for name in os.listdir(making)}
+        with open(os.path.join(making, "SHA256SUMS"), "w") as file:
+            file.writelines(f"{total}  {name}\n" for name, total in sorted(sums.items()))
+        for name in os.listdir(KEPT):
+            if name.startswith(f"{self.base}-plug."):
+                shutil.rmtree(os.path.join(KEPT, name))
+        os.replace(making, self.at)
+
+
+def repacked(source, made, swapped=None, added=None):
+    """`source` as `made`, with the files `swapped` in place of its own of the
+    same names, and those `added`."""
+    left = dict(swapped or {})
+    with (
+        tarfile.open(source) as old,
+        gzip.GzipFile(made, "wb", compresslevel=3, mtime=0) as whole,
+        tarfile.open(fileobj=whole, mode="w") as new,
+    ):
+        for member in old:
+            path = left.pop(member.name, None)
+            if path:
+                member.size = os.path.getsize(path)
+                with open(path, "rb") as file:
+                    new.addfile(member, file)
+            else:
+                new.addfile(member, old.extractfile(member) if member.isreg() else None)
+        for name, path in (added or {}).items():
+            member = tarfile.TarInfo(name)
+            member.size, member.mode = os.path.getsize(path), 0o755 if os.access(path, os.X_OK) else 0o644
+            with open(path, "rb") as file:
+                new.addfile(member, file)
+    if left:
+        fail(f"{os.path.basename(source)} has no {', '.join(left)}")
+
+
+def handler(release):
+    class Handler(http.server.BaseHTTPRequestHandler):
+        """Gives the release, and sends whoever asks for anything else to
+        Virtax's own. The installer asks what a release with Plug that a
+        server runs by now knows: what the one of Virtax's it was made of
+        does."""
+
+        def do_GET(self):
+            ours = f"/releases/{release.version}/"
+            name = self.path.removeprefix(ours)
+            path = os.path.join(release.at, os.path.basename(name))
+            if self.path == "/releases/latest":
+                self.answer(io.BytesIO(release.version.encode()), len(release.version))
+            elif self.path.startswith(ours) and os.path.isfile(path):
+                with open(path, "rb") as file:
+                    self.answer(file, os.path.getsize(path))
+            elif before := re.fullmatch(r"/releases/((\d+\.\d+\.\d+)-plug\.\w+)/manifest\.json", self.path):
+                with open(official(before[2], "manifest.json")) as file:
+                    said = json.dumps(json.load(file) | {"version": before[1]}).encode()
+                self.answer(io.BytesIO(said), len(said))
+            else:
+                self.send_response(302)
+                theirs = f"/releases/{release.base}/{name}" if self.path.startswith(ours) else self.path
+                self.send_header("Location", VIRTAX + theirs)
+                self.end_headers()
+
+        def answer(self, file, size):
+            self.send_response(200)
+            self.send_header("Content-Length", str(size))
+            self.end_headers()
+            shutil.copyfileobj(file, self.wfile)
+
+        def log_message(self, *_):
+            pass
+
+    return Handler
+
+
+def ssh(target, *words, **how):
+    return subprocess.run(
+        ["ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=20", target, *words],
+        capture_output=True, text=True, stdin=subprocess.DEVNULL, **how,
+    )
+
+
+@contextlib.contextmanager
+def served(release, targets):
+    """Serves the release here and at each of `targets`, at one address."""
+    server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), handler(release))
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    port = server.server_address[1]
+    url = f"http://127.0.0.1:{port}"
+    carried = []
+    try:
+        for target in targets:
+            # On this very host the address is taken, by the server itself.
+            carried.append(subprocess.Popen(
+                ["ssh", "-N", "-o", "BatchMode=yes", "-o", "ConnectTimeout=20", "-o", "ControlPath=none",
+                 "-o", "LogLevel=ERROR", "-R", f"127.0.0.1:{port}:127.0.0.1:{port}", target],
+                stdin=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+            ))
+        for target in targets:
+            asked = f"for i in 1 2 3 4 5 6 7 8 9 10; do curl -fs {url}/releases/latest && exit; sleep 1; done; exit 1"
+            answer = ssh(target, asked)
+            if answer.stdout.strip() != release.version:
+                why = answer.stderr.strip() or "its ssh server forwards no port, or it has no curl"
+                fail(f"{target} does not reach the release through its ssh connection: {why}")
+        yield url
+    finally:
+        for one in carried:
+            one.terminate()
+        server.shutdown()
+
+
+def with_release(text, url, version):
+    """A cluster file's text with this release in place of the one it names,
+    and with the rules taken up soon unless it says when."""
+    kept, inside = [], False
+    for line in text.splitlines():
+        if re.match(r"\s*\[", line):
+            inside = re.match(r"\s*\[\s*release\s*\]", line) is not None
+        if not inside:
+            kept.append(line)
+            if re.match(r"\s*\[\s*cluster\s*\]", line) and "raise_after" not in tomllib.loads(text)["cluster"]:
+                kept.append("raise_after = 10")
+    return "\n".join([*kept, "", "[release]", f'url = "{url}"', f'version = "{version}"', ""])
+
+
+def first_plug(spec, state):
+    """The first build of Plug, on 0.1.26 alone, kept its devices in another
+    form: a cluster that has it comes along, its machines with such a device
+    do not. Whether it is here; not, while a machine or a point has one."""
+    control = spec["control"][0]
+    target = control.get("ssh") or spec["cluster"]["ssh"]
+    said = ssh(target, "head -n 1 /var/lib/virtax/installed-server-version-control 2> /dev/null || "
+               "sudo -n head -n 1 /var/lib/virtax/installed-server-version-control 2> /dev/null; "
+               "/usr/local/bin/virtax-control applies 2> /dev/null")
+    if not re.fullmatch(r'0\.1\.26\s+\{"from":5,"to":15\}\s*', said.stdout):
+        return
+    with open(os.path.join(state, "api-key")) as file:
+        key = file.read().strip()
+    at = control.get("at") or spec["cluster"]["at"]
+    asked = subprocess.run(
+        ["ssh", "-o", "BatchMode=yes", target, "IFS= read -r VIRTAX_API_KEY; export VIRTAX_API_KEY; "
+         f"export VIRTAX_API={at}; for what in machine point; do vx --json $what list || exit 1; done"],
+        input=key + "\n", capture_output=True, text=True,
+    )
+    if asked.returncode:
+        fail(f"{target} has the first build of Plug, and its machines cannot be asked for: {asked.stderr.strip()}")
+    listed = "[" + re.sub(r"\}\s*\{", "},{", asked.stdout) + "]"
+    held = [one["id"] for what in json.loads(listed) for each in what.values() if isinstance(each, list)
+            for one in each if has_program(one)]
+    if held:
+        fail(f"{target} has the first build of Plug, and this one does not know the devices that programs serve in "
+             f"{', '.join(held)}: take them away (vx machine unplug), or remove what has them, first")
+
+
+def has_program(said):
+    """Whether what `vx` said of a machine or a point has a device served by a
+    program."""
+    if isinstance(said, dict):
+        named = any(isinstance(device, dict) and "by" in device for device in said.get("devices") or [])
+        return named or any(map(has_program, said.values()))
+    return isinstance(said, list) and any(map(has_program, said))
+
+
+def left_by_the_first(targets):
+    """Takes away the fickle that the builds before put on a host by hand: it
+    would go before the one the release brings."""
+    listing = "/etc/virtax/devices/fickle.toml"
+    for target in targets:
+        ssh(target, f"sudo -n sha256sum {listing} 2> /dev/null | grep -q ^{FIRST} && "
+                    f"sudo -n rm -f {listing} /usr/lib/virtax/devices/fickle")
+
+
+def main():
+    if len(sys.argv) < 2 or sys.argv[1].startswith("-"):
+        sys.exit(__doc__.strip())
+    given, rest = sys.argv[1], sys.argv[2:]
+    if os.uname().sysname != "Linux" or os.uname().machine != "x86_64":
+        fail("this runs on x86-64 Linux alone, as what is built here does")
+    try:
+        with open(given) as file:
+            text = file.read()
+        spec = tomllib.loads(text)
+    except (OSError, tomllib.TOMLDecodeError) as error:
+        fail(f"{given}: {error}")
+    beside = os.path.dirname(os.path.abspath(given))
+    nodes = [node for kind in ("control", "worker", "ingress") for node in spec.get(kind, [])]
+    targets = list(dict.fromkeys(filter(None, (
+        node.get("ssh") or spec.get("cluster", {}).get("ssh") for node in nodes))))
+    if not targets:
+        fail(f"{given} names no server to install on")
+    with open(os.path.join(HERE, "device/release")) as file:
+        release = Release(file.read().strip())
+    installer = release.theirs_of(INSTALLER)
+    os.chmod(installer, 0o755)
+    if os.path.exists(os.path.join(beside, ".virtax-state/api-key")):
+        first_plug(spec, os.path.join(beside, ".virtax-state"))
+
+    with served(release, targets) as url:
+        # Beside the file itself: what it names, and the cluster's keys, are found from there.
+        handle, copy = tempfile.mkstemp(prefix=".with-plug-", suffix=".toml", dir=beside)
+        try:
+            with open(handle, "w") as file:
+                file.write(with_release(text, url, release.version))
+            ended = subprocess.run([installer, "up", copy, *rest]).returncode
+        finally:
+            os.remove(copy)
+    if ended == 0 and "--dry-run" not in rest:
+        left_by_the_first(targets)
+    sys.exit(ended)
+
+
+if __name__ == "__main__":
+    main()
