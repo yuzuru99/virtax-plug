@@ -8992,6 +8992,7 @@ impl Maker for RegistryAnswers {
             return Err(virtax_images::ImageError::Busy {
                 image,
                 reason: "the server answered 429 Too Many Requests".to_owned(),
+                retry_after: None,
             }
             .into());
         }

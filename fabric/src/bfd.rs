@@ -256,11 +256,19 @@ impl Bfd {
         }
     }
 
-    pub fn received(&mut self, packet: &Packet, now: Instant) -> Option<Change> {
-        if packet.yours != 0 && packet.yours != self.mine {
-            return None;
+    /// Whether a packet is one this session takes in (RFC 5880 6.8.6): its
+    /// "your discriminator" is ours, or none from a switch whose session is
+    /// down or administratively down. Any other is thrown away.
+    #[must_use]
+    pub const fn accepts(&self, packet: &Packet) -> bool {
+        match packet.yours {
+            0 => matches!(packet.state, State::Down | State::AdminDown),
+            yours => yours == self.mine,
         }
-        if packet.yours == 0 && matches!(packet.state, State::Init | State::Up) {
+    }
+
+    pub fn received(&mut self, packet: &Packet, now: Instant) -> Option<Change> {
+        if !self.accepts(packet) {
             return None;
         }
         self.yours = packet.mine;

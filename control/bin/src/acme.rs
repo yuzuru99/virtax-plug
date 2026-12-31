@@ -77,6 +77,43 @@ fn said(problem: &Problem) -> String {
     words
 }
 
+/// How long an order is kept at most: one older than this is forgotten at
+/// the first problem its authority answers about it, whatever the problem.
+const KEPT_AT_MOST: Duration = Duration::from_secs(7 * 86_400);
+
+/// Whether `problem`, answered to an ask of an order kept since `at`, makes
+/// the cluster forget the order. instant-acme hands up the body's own
+/// problem and not the answer's HTTP status, so a busy authority or a proxy
+/// before it (a 503 or a 429 whose body names no status, or is `{}`) comes
+/// as a problem with no status: such a one is kept unless its type says the
+/// order is gone (malformed, unauthorized, accountDoesNotExist). With a
+/// status, any 4xx but 408 and 429 forgets it (404 and 410 that it is gone,
+/// 403 that it is not this account's, any other refusal), and a 5xx, 429 or
+/// 408 keeps it. A passing trouble keeps it at any status, by its type
+/// (badNonce, which instant-acme hands up with a 400 once its own tries are
+/// spent; rateLimited). And any problem forgets an order seven days old.
+fn gone(problem: &Problem, at: i64) -> bool {
+    if since(at) >= KEPT_AT_MOST {
+        return true;
+    }
+    let kind = problem
+        .r#type
+        .as_deref()
+        .and_then(|kind| kind.strip_prefix("urn:ietf:params:acme:error:"));
+    if matches!(kind, Some("badNonce" | "rateLimited")) {
+        return false;
+    }
+    match problem.status {
+        Some(408 | 429) => false,
+        Some(400..=499) => true,
+        Some(_) => false,
+        None => matches!(
+            kind,
+            Some("malformed" | "unauthorized" | "accountDoesNotExist")
+        ),
+    }
+}
+
 fn words(error: Error) -> String {
     match error {
         Error::Api(problem) => said(&problem),
@@ -490,10 +527,16 @@ async fn seen_through<K: Keeper>(
                 );
                 (order, ordered)
             }
-            Err(Error::Api(problem)) => {
+            Err(Error::Api(problem)) if gone(&problem, ordered.at) => {
                 keeper.order(certificate, None).await?;
                 return Err(format!(
                     "the authority no longer has the order made earlier: {}",
+                    said(&problem)
+                ));
+            }
+            Err(Error::Api(problem)) => {
+                return Err(format!(
+                    "the authority did not answer for the order made earlier, which is kept and asked again at the next try: {}",
                     said(&problem)
                 ));
             }

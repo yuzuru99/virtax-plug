@@ -1,4 +1,5 @@
 pub mod bfd;
+pub mod check;
 pub mod codec;
 pub mod config;
 pub mod host;

@@ -145,6 +145,34 @@ fn serve_answering(
     blobs: Vec<(String, Vec<u8>)>,
     answering: impl Fn(&str) -> Answer + Send + Sync + 'static,
 ) -> ImageName {
+    serve_with(manifests, blobs, answering, Serving::default())
+}
+
+/// How a registry of the test's own serves, beyond what it serves.
+#[derive(Clone, Default)]
+struct Serving {
+    /// Each request for a manifest it was asked, as its method and the tag
+    /// or digest asked.
+    heard: Arc<std::sync::Mutex<Vec<String>>>,
+    /// The Retry-After it says with an answer given in a manifest's place.
+    retry_after: Option<&'static str>,
+    /// Whether a HEAD's answer leaves out the manifest's digest.
+    head_without_digest: bool,
+}
+
+impl Serving {
+    fn heard(&self) -> Vec<String> {
+        self.heard.lock().expect("heard").clone()
+    }
+}
+
+/// As [`serve_answering`], serving as `serving` says.
+fn serve_with(
+    manifests: Vec<(String, &'static str, Vec<u8>)>,
+    blobs: Vec<(String, Vec<u8>)>,
+    answering: impl Fn(&str) -> Answer + Send + Sync + 'static,
+    serving: Serving,
+) -> ImageName {
     let listener = TcpListener::bind((host_address(), 0)).expect("a port");
     let address = listener.local_addr().expect("an address");
     std::thread::spawn(move || {
@@ -152,10 +180,11 @@ fn serve_answering(
             (Arc::new(manifests), Arc::new(blobs), Arc::new(answering));
         for stream in listener.incoming() {
             let Ok(mut stream) = stream else { return };
-            let (manifests, blobs, answering) = (
+            let (manifests, blobs, answering, serving) = (
                 Arc::clone(&manifests),
                 Arc::clone(&blobs),
                 Arc::clone(&answering),
+                serving.clone(),
             );
             // A connection of its own for each, so that a client's TLS hello,
             // tried first, waits on no other request.
@@ -177,10 +206,16 @@ fn serve_answering(
                     b"{}".to_vec(),
                     String::new(),
                 );
+                let mut said = String::new();
                 let (status, kind, body, digest): (&str, &str, Vec<u8>, String) = if path == "/v2/"
                 {
                     ("200 OK", "application/json", b"{}".to_vec(), String::new())
                 } else if let Some(asked) = path.strip_prefix("/v2/test/image/manifests/") {
+                    serving
+                        .heard
+                        .lock()
+                        .expect("heard")
+                        .push(format!("{method} {asked}"));
                     let found = if asked.starts_with("sha256:") {
                         manifests.iter().find(|(digest, _, _)| digest == asked)
                     } else if asked == "latest" {
@@ -190,6 +225,9 @@ fn serve_answering(
                     };
                     match (answering(asked), found) {
                         (Some((status, body)), _) => {
+                            if let Some(after) = serving.retry_after {
+                                said = format!("Retry-After: {after}\r\n");
+                            }
                             (status, "application/json", body, String::new())
                         }
                         (None, Some((digest, kind, bytes))) => {
@@ -215,8 +253,13 @@ fn serve_answering(
                 } else {
                     not_found
                 };
+                if method == "HEAD" && serving.head_without_digest {
+                    said.push_str("X-No-Digest: 1\r\n");
+                } else {
+                    said.push_str(&format!("Docker-Content-Digest: {digest}\r\n"));
+                }
                 let head = format!(
-                    "HTTP/1.1 {status}\r\nContent-Type: {kind}\r\nContent-Length: {}\r\nDocker-Content-Digest: {digest}\r\nConnection: close\r\n\r\n",
+                    "HTTP/1.1 {status}\r\nContent-Type: {kind}\r\nContent-Length: {}\r\n{said}Connection: close\r\n\r\n",
                     body.len()
                 );
                 let _ = stream.write_all(head.as_bytes());
@@ -290,6 +333,17 @@ fn served_index_answering(
     architectures: &[&str],
     answering: impl Fn(&str) -> Answer + Send + Sync + 'static,
 ) -> (ImageName, Vec<ImageDigest>) {
+    let (image, _, digests) = served_index_with(architectures, answering, Serving::default());
+    (image, digests)
+}
+
+/// As [`served_index_answering`], serving as `serving` says: the image's
+/// name, the index's digest and each variant's.
+fn served_index_with(
+    architectures: &[&str],
+    answering: impl Fn(&str) -> Answer + Send + Sync + 'static,
+    serving: Serving,
+) -> (ImageName, ImageDigest, Vec<ImageDigest>) {
     let mut manifests = Vec::new();
     let mut blobs = Vec::new();
     let mut children = Vec::new();
@@ -318,8 +372,13 @@ fn served_index_answering(
         .iter()
         .map(|(digest, _, _)| ImageDigest::new(digest.clone()))
         .collect();
-    manifests.insert(0, (sha256(&index), INDEX, index));
-    (serve_answering(manifests, blobs, answering), digests)
+    let named = ImageDigest::new(sha256(&index));
+    manifests.insert(0, (named.as_str().to_owned(), INDEX, index));
+    (
+        serve_with(manifests, blobs, answering, serving),
+        named,
+        digests,
+    )
 }
 
 /// The registry of `image`, served here, as one the cluster keeps a
@@ -795,4 +854,137 @@ fn a_layer_the_registry_sends_to_a_presigned_url_fails_in_words_without_its_sign
             assert!(!reason.contains("SECRET"), "{store:?}, {road}: {reason}");
         }
     }
+}
+
+#[test]
+fn a_busy_registry_s_retry_after_comes_up_with_its_answer() {
+    let serving = Serving {
+        retry_after: Some("7"),
+        ..Serving::default()
+    };
+    let (image, _, _) =
+        served_index_with(&["amd64", "arm64"], |_| Some(too_many_requests()), serving);
+    let resolved = resolve_for(&image, None, &known(&image), Architecture::Arm64);
+    assert!(
+        matches!(&resolved, Err(ImageError::Busy { retry_after: Some(after), .. }) if *after == std::time::Duration::from_secs(7)),
+        "{resolved:?}"
+    );
+}
+
+#[test]
+fn a_busy_answer_is_not_followed_by_an_ask_for_the_variants() {
+    let serving = Serving::default();
+    let (image, _, _) = served_index_with(
+        &["amd64", "arm64"],
+        |_| Some(too_many_requests()),
+        serving.clone(),
+    );
+    let resolved = resolve_for(&image, None, &known(&image), Architecture::Arm64);
+    assert!(
+        matches!(&resolved, Err(ImageError::Busy { .. })),
+        "{resolved:?}"
+    );
+    assert_eq!(serving.heard(), ["GET latest"]);
+}
+
+#[test]
+fn a_name_that_still_stands_for_its_index_is_asked_with_a_head_alone() {
+    let serving = Serving::default();
+    let (image, named, digests) = served_index_with(&["amd64", "arm64"], |_| None, serving.clone());
+    let first =
+        resolve_knowing(&image, None, &known(&image), Architecture::Arm64, None).expect("resolved");
+    assert_eq!(
+        first,
+        Resolution {
+            digest: digests[1].clone(),
+            named: named.clone(),
+        }
+    );
+    let before = serving.heard().len();
+    let again = resolve_knowing(
+        &image,
+        None,
+        &known(&image),
+        Architecture::Arm64,
+        Some(&first),
+    )
+    .expect("resolved again");
+    assert_eq!(again, first);
+    assert_eq!(serving.heard()[before..], ["HEAD latest"]);
+}
+
+#[test]
+fn a_name_that_stands_for_another_index_or_whose_head_lacks_the_digest_is_fetched() {
+    for head_without_digest in [false, true] {
+        let serving = Serving {
+            head_without_digest,
+            ..Serving::default()
+        };
+        let (image, named, digests) =
+            served_index_with(&["amd64", "arm64"], |_| None, serving.clone());
+        let known_before = Resolution {
+            digest: ImageDigest::new(format!("sha256:{}", "0".repeat(64))),
+            named: if head_without_digest {
+                named.clone()
+            } else {
+                ImageDigest::new(format!("sha256:{}", "1".repeat(64)))
+            },
+        };
+        let again = resolve_knowing(
+            &image,
+            None,
+            &known(&image),
+            Architecture::Arm64,
+            Some(&known_before),
+        )
+        .expect("resolved again");
+        assert_eq!(
+            again,
+            Resolution {
+                digest: digests[1].clone(),
+                named,
+            },
+            "{head_without_digest}"
+        );
+        let heard = serving.heard();
+        assert_eq!(
+            heard.first().map(String::as_str),
+            Some("HEAD latest"),
+            "{heard:?}"
+        );
+        assert!(heard.iter().any(|line| line == "GET latest"), "{heard:?}");
+    }
+}
+
+#[test]
+fn a_name_of_one_image_that_answers_a_head_is_not_fetched_again() {
+    let (manifest, digest, blobs) =
+        manifest_of(a_config(), vec![Layer::tar(a_tar())], architecture());
+    let serving = Serving::default();
+    let image = serve_with(
+        vec![(digest.clone(), MANIFEST, manifest)],
+        blobs,
+        |_| None,
+        serving.clone(),
+    );
+    let stale = Resolution {
+        digest: ImageDigest::new(format!("sha256:{}", "0".repeat(64))),
+        named: ImageDigest::new(format!("sha256:{}", "0".repeat(64))),
+    };
+    let again = resolve_knowing(
+        &image,
+        None,
+        &known(&image),
+        Architecture::of_this_host(),
+        Some(&stale),
+    )
+    .expect("resolved again");
+    assert_eq!(
+        again,
+        Resolution {
+            digest: ImageDigest::new(digest.clone()),
+            named: ImageDigest::new(digest),
+        }
+    );
+    assert_eq!(serving.heard(), ["HEAD latest"]);
 }

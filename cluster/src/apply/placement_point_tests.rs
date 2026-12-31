@@ -521,3 +521,141 @@ fn from_the_fifteenth_rules_a_point_that_carries_a_hibernation_counts_its_memory
         );
     }
 }
+
+/// A machine of `memory` bytes running on the worker, as its worker said.
+fn running(state: &mut State, id: &str, memory: u64) {
+    let mut placed = proto::Placed {
+        id: String::from(id),
+        on: Some(String::from(W)),
+        shape: Some(model::Shape {
+            cpus: 1,
+            memory,
+            ..Default::default()
+        }),
+        ..Default::default()
+    };
+    placed.set_phase(Phase::Running);
+    placed.set_wanted(Phase::Running);
+    let Ok(_) = state.put::<Machines>(placed);
+}
+
+fn report(state: &mut State, reported: proto::reported::Reported) -> Outcome {
+    apply_to(
+        state,
+        proto::Change {
+            change: Some(proto::change::Change::Reported(proto::Reported {
+                reported: Some(reported),
+                ..Default::default()
+            })),
+        },
+    )
+}
+
+/// Its worker says the machine is now in `phase`.
+fn reached(state: &mut State, id: &str, phase: Phase) {
+    let outcome = report(
+        state,
+        proto::reported::Reported::Transition(proto::Transition {
+            machine: String::from(id),
+            to: phase as i32,
+            on: String::from(W),
+        }),
+    );
+    assert!(matches!(outcome, Outcome::Done(_)), "{outcome:?}");
+}
+
+/// From the sixteenth rules a machine asked to stop, with a grace its
+/// command takes all of, holds its memory on its worker until the worker
+/// says it has stopped: another of its size is refused there meanwhile, and
+/// taken once it has. Below them its memory was counted given by nobody
+/// from the ask on.
+#[test]
+fn from_the_sixteenth_rules_a_machine_asked_to_stop_holds_its_memory_until_it_has() {
+    for (rules, held) in [(15, false), (16, true)] {
+        // Every build applies 15 until rules 16 are declared: the state takes
+        // the rules once its worker has joined.
+        let mut state = at(15);
+        worker(&mut state, 8 * GIB, 0, false);
+        state.set_rules(rules);
+        running(&mut state, "mch_a", 5 * GIB);
+        assert!(!takes(&state, 5 * GIB, Under::Nothing), "at {rules}: full");
+        let asked = apply_to(
+            &mut state,
+            proto::Change {
+                change: Some(proto::change::Change::StopMachine(proto::StopMachine {
+                    machine: String::from("mch_a"),
+                    force: false,
+                    grace: 300,
+                })),
+            },
+        );
+        assert!(matches!(asked, Outcome::Done(_)), "{asked:?}");
+        assert_eq!(
+            takes(&state, 5 * GIB, Under::Nothing),
+            !held,
+            "at {rules}: the room of a machine still stopping"
+        );
+        assert_eq!(
+            place::given_to(&state, W),
+            place::given_to_walked(&state, W)
+        );
+        reached(&mut state, "mch_a", Phase::Stopped);
+        assert!(
+            takes(&state, 5 * GIB, Under::Nothing),
+            "at {rules}: stopped"
+        );
+        assert_eq!(place::given_to(&state, W), 0);
+    }
+}
+
+/// From the sixteenth rules a machine asked to hibernate holds its memory
+/// until its worker says it is hibernated; a hibernation called off, which
+/// wants it running where it is again, finds the room still its own.
+#[test]
+fn from_the_sixteenth_rules_a_hibernation_holds_its_room_and_one_called_off_finds_it() {
+    for (rules, held) in [(15, false), (16, true)] {
+        // Every build applies 15 until rules 16 are declared: the state takes
+        // the rules once its worker has joined.
+        let mut state = at(15);
+        worker(&mut state, 8 * GIB, 0, false);
+        state.set_rules(rules);
+        running(&mut state, "mch_a", 5 * GIB);
+        let asked = apply_to(
+            &mut state,
+            proto::Change {
+                change: Some(proto::change::Change::HibernateMachine(
+                    proto::HibernateMachine {
+                        machine: String::from("mch_a"),
+                    },
+                )),
+            },
+        );
+        assert!(matches!(asked, Outcome::Done(_)), "{asked:?}");
+        assert_eq!(
+            takes(&state, 5 * GIB, Under::Nothing),
+            !held,
+            "at {rules}: the room of a machine still hibernating"
+        );
+        assert_eq!(
+            place::given_to(&state, W),
+            place::given_to_walked(&state, W)
+        );
+        // Called off: wanted running where it is again, as the call-off
+        // sets it.
+        let _ = state.update::<Machines, _>(&String::from("mch_a"), |machine| {
+            machine.set_wanted(Phase::Running);
+        });
+        assert!(
+            !takes(&state, 5 * GIB, Under::Nothing),
+            "at {rules}: its own again"
+        );
+        let _ = state.update::<Machines, _>(&String::from("mch_a"), |machine| {
+            machine.set_wanted(Phase::Hibernated);
+        });
+        reached(&mut state, "mch_a", Phase::Hibernated);
+        assert!(
+            takes(&state, 5 * GIB, Under::Nothing),
+            "at {rules}: hibernated"
+        );
+    }
+}

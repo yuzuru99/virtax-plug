@@ -3,7 +3,7 @@ pub const BUILD: &str = env!("VIRTAX_CLUSTER_BUILD");
 /// The rules this build can apply changes by, oldest to newest.
 pub const APPLIES: proto::Applies = proto::Applies {
     from: 5,
-    to: 15 + rules::plug::PLUG,
+    to: 16 + rules::plug::PLUG,
 };
 
 /// The rules `state` names; a state from before there were numbered rules

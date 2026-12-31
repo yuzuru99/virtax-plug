@@ -25,6 +25,13 @@ fn issued(ca: &Ca, hostnames: &[String]) -> Result<(String, String, SystemTime),
     let authority = Issuer::from_ca_cert_pem(ca.certificate.as_str(), signer)?;
     let key = KeyPair::generate()?;
     let mut params = CertificateParams::new(hostnames.to_vec())?;
+    // It names the key that signed it where the authority's certificate
+    // names that key (its subject key identifier): RFC 5280 wants it of
+    // every certificate a CA signs, and a client that checks strictly
+    // refuses one without it. Where the authority names none, neither does
+    // the certificate: an identifier made up here would match no client's
+    // own reckoning of the authority's key.
+    params.use_authority_key_identifier_extension = names_its_key(ca.certificate.as_str());
     let days = ca.days.unwrap_or(DAYS);
     let now = SystemTime::now();
     let until = now + Duration::from_secs(u64::from(days) * 86_400);
@@ -33,6 +40,25 @@ fn issued(ca: &Ca, hostnames: &[String]) -> Result<(String, String, SystemTime),
     let leaf = params.signed_by(&key, &authority)?;
     let chain = format!("{}{}", leaf.pem(), ca.certificate.as_str());
     Ok((chain, key.serialize_pem(), until))
+}
+
+/// Whether the certificate in `pem` names its own key: has a subject key
+/// identifier.
+fn names_its_key(pem: &str) -> bool {
+    use x509_parser::extensions::ParsedExtension;
+    parse_x509_pem(pem.as_bytes())
+        .ok()
+        .and_then(|(_, pem)| {
+            pem.parse_x509().ok().map(|certificate| {
+                certificate.extensions().iter().any(|extension| {
+                    matches!(
+                        extension.parsed_extension(),
+                        ParsedExtension::SubjectKeyIdentifier(_)
+                    )
+                })
+            })
+        })
+        .unwrap_or(false)
 }
 
 fn validity(chain: &str) -> Option<(i64, i64)> {
@@ -308,6 +334,9 @@ mod asking_tests;
 
 #[cfg(test)]
 mod again_tests;
+
+#[cfg(test)]
+mod strict_tests;
 
 pub async fn obtain(api: Api, stop: CancellationToken) {
     let asking = Arc::new(Mutex::new(Asking::default()));

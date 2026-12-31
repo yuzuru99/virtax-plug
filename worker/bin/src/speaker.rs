@@ -16,7 +16,7 @@ use tonic::transport::{Channel, Endpoint, Uri};
 use virtax_fabric::service::proto;
 use virtax_fabric::service::proto::speaker_client::SpeakerClient;
 
-/// How long a link's session is up before it is said to be up.
+/// How long a link has carried before it is said to be up.
 pub const HELD: Duration = Duration::from_secs(10);
 const AGAIN: Duration = Duration::from_secs(1);
 const SEEN_EVERY: Duration = Duration::from_secs(1);
@@ -309,8 +309,8 @@ pub fn steps(told: &Told, wanted: &Told) -> Vec<Step> {
     first
 }
 
-/// The links' sessions as the worker says them: a session is said up once it
-/// has been up for [`HELD`], and down the moment the speaker sees it down.
+/// The links as the worker says them: a link is said up once it has carried
+/// for [`HELD`], and down the moment the speaker sees it carry nothing.
 #[derive(Debug, Default)]
 pub struct Sessions {
     up_since: BTreeMap<String, Instant>,
@@ -318,13 +318,13 @@ pub struct Sessions {
 }
 
 impl Sessions {
-    /// Takes what the speaker sees of each link now, with how long each
-    /// session that is up has held without a break as the speaker says it,
-    /// and answers each link whose session is said otherwise than before, as
-    /// it is said now. A session the speaker says has held [`HELD`] already
-    /// is said up at once, after this worker's start too; one it says has
-    /// held less than counted here broke in between, and is counted from
-    /// the speaker's figure. One it says nothing of is counted here alone.
+    /// Takes what the speaker sees of each link now, with how long each link
+    /// that carries has carried without a break as the speaker says it, and
+    /// answers each link said otherwise than before, as it is said now. A
+    /// link the speaker says has carried [`HELD`] already is said up at once,
+    /// after this worker's start too; one it says has carried less than
+    /// counted here broke in between, and is counted from the speaker's
+    /// figure. One it says nothing of is counted here alone.
     pub fn seen(
         &mut self,
         links: &[(String, bool)],
@@ -665,9 +665,15 @@ impl Talk {
         for (link, up) in self.sessions.seen(&links, &held, Instant::now()) {
             match up {
                 true => {
-                    tracing::info!(link, "the link's session to its switch is up, and has held")
+                    tracing::info!(
+                        link,
+                        "the link carries: its session to its switch is up, and has held"
+                    )
                 }
-                false => tracing::warn!(link, "the link's session to its switch is not up"),
+                false => tracing::warn!(
+                    link,
+                    "the link carries nothing: its session to its switch is not up, or the session's check (BFD) has not passed"
+                ),
             }
         }
         let links: Vec<virtax_cluster::proto::LinkSeen> = self

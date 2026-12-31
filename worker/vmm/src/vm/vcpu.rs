@@ -233,6 +233,10 @@ pub(crate) fn kick_signal() -> libc::c_int {
     libc::SIGRTMIN() + 4
 }
 
+/// Installs the kick's handler (flags 0: it never runs Go). Only the vmm's
+/// own process calls it, when a machine's processors run: the worker links
+/// this crate but never installs it, so its rule of SA_ONSTACK for every
+/// handler (worker/bin/src/onstack.rs) does not meet it.
 pub(crate) fn install() {
     static ONCE: Once = Once::new();
     ONCE.call_once(|| {

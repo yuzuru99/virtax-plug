@@ -1281,6 +1281,9 @@ struct Shared<C, P> {
     untapped: Mutex<Option<virtax_network::TapName>>,
     called_off: Mutex<BTreeMap<MachineId, PointId>>,
     bringing: Mutex<BTreeMap<MemoryLayerName, Instant>>,
+    /// The registry questions for disks' images under way: one for each
+    /// name asked at once.
+    asks: Arc<asking::Asks>,
     merge_failed: Mutex<BTreeMap<MachineId, Instant>>,
     /// Each region left over that the last listing did not name: one the
     /// next listing leaves out too is taken as gone, never removed by name.
@@ -1295,6 +1298,9 @@ struct Shared<C, P> {
     /// switch is agreed is never started from its disks for want of what was
     /// sent, which a restart loses.
     arriving: Mutex<BTreeSet<MachineId>>,
+    /// When the taps of each machine that moved here get back the length a
+    /// tap has ([`settling`]).
+    settling: Mutex<settling::Settling>,
     /// The points asked of a run of a machine here that ended before this
     /// worker saw it end, its process gone as after this worker started
     /// again: a capture is of the run it was asked of, so none of them is
@@ -1463,14 +1469,6 @@ const RESOLVE_FIRST_PAUSE: Duration = Duration::from_secs(1);
 #[cfg(test)]
 const RESOLVE_FIRST_PAUSE: Duration = Duration::from_millis(50);
 const RESOLVE_LONGEST_PAUSE: Duration = Duration::from_secs(60);
-
-/// Whether a resolve failed with what may go another way when asked again.
-fn registry_busy(error: &anyhow::Error) -> bool {
-    matches!(
-        error.downcast_ref::<virtax_images::ImageError>(),
-        Some(virtax_images::ImageError::Busy { .. })
-    )
-}
 
 /// How long a disk's image's layer may wait for the agreed record to give
 /// what this worker's view gives before the disk's waiting reason says so.
@@ -3526,6 +3524,12 @@ impl<C: Cluster, P: Processes> Shared<C, P> {
         }
     }
 
+    /// Whether `id` is on its way here: expected, or its last come and not
+    /// run here yet. Its taps keep the length they were given for its way.
+    fn is_coming(&self, id: &MachineId) -> bool {
+        lock(&self.expecting).contains_key(id) || lock(&self.arriving).contains(id)
+    }
+
     /// Keeps `id` as arriving here, or no longer, across restarts.
     fn arriving(&self, id: &MachineId, arriving: bool) {
         let mut kept = lock(&self.arriving);
@@ -4360,6 +4364,7 @@ impl<C: Cluster, P: Processes> Worker<C, P> {
                 lives: Mutex::default(),
                 freezes_ordered: Mutex::default(),
                 expecting: Mutex::default(),
+                settling: Mutex::default(),
                 redirected: Mutex::default(),
                 using: Mutex::default(),
                 in_background: Mutex::default(),
@@ -4374,6 +4379,7 @@ impl<C: Cluster, P: Processes> Worker<C, P> {
                 untapped: Mutex::default(),
                 called_off: Mutex::default(),
                 bringing: Mutex::default(),
+                asks: Arc::default(),
                 merge_failed: Mutex::default(),
                 left_unlisted: Mutex::default(),
                 receiving: tokio::sync::Mutex::default(),
@@ -4823,6 +4829,9 @@ impl<C: Cluster, P: Processes> Worker<C, P> {
                     return;
                 }
                 let done = shared.runs_here(&machine).await;
+                if done.is_ok() {
+                    lock(&shared.settling).ran(&machine, Instant::now());
+                }
                 let _ = ran.send(done.map_err(|error| {
                     let why = format!("{error:#}");
                     if error.is::<CannotOpen>() {
@@ -5273,6 +5282,7 @@ impl<C: Cluster, P: Processes> Worker<C, P> {
                         tap,
                         scope,
                         address,
+                        coming: self.shared.is_coming(id),
                     }),
                     _ => {
                         tracing::warn!(%id, %tap, "the state does not say this net of a machine found running: its tap keeps the program it had")
@@ -5403,6 +5413,47 @@ impl<C: Cluster, P: Processes> Worker<C, P> {
         let mut told = self.held.take().map(|(_, told)| told).unwrap_or_default();
         told.extend(machines);
         self.held = Some((why, told));
+    }
+
+    /// Gives the taps of each machine that moved here, whose time has come,
+    /// the length a tap has, once it runs here and nothing works on it
+    /// ([`settling`]).
+    fn settle_taps(&self) {
+        let due = lock(&self.shared.settling).due(Instant::now(), |id| match self.slots.get(id) {
+            None => settling::Found::Gone,
+            Some(slot) if slot.busy.is_some() || self.shared.is_coming(id) => settling::Found::Held,
+            Some(slot) => match slot.running.as_ref() {
+                Some(running) if running.phase == Phase::Running => settling::Found::Runs,
+                Some(_) => settling::Found::Held,
+                None => settling::Found::Gone,
+            },
+        });
+        let Some(network) = self
+            .shared
+            .parts
+            .network
+            .as_ref()
+            .filter(|_| !due.is_empty())
+        else {
+            return;
+        };
+        let mut network = network.lock().expect("the network is not poisoned");
+        for id in due {
+            let taps = lock(&self.shared.held)
+                .0
+                .get(&id)
+                .map(|held| held.taps.clone())
+                .unwrap_or_default();
+            for tap in taps {
+                let settled = tap
+                    .parse()
+                    .map_err(anyhow::Error::from)
+                    .and_then(|name| network.settle(&name).map_err(anyhow::Error::from));
+                if let Err(error) = settled {
+                    tracing::warn!(%id, %tap, "the tap of a machine that moved here keeps the length it had on its way: {error:#}");
+                }
+            }
+        }
     }
 
     async fn reap(&mut self) {
@@ -5787,6 +5838,7 @@ impl<C: Cluster, P: Processes> Worker<C, P> {
                 );
             }
         }
+        self.settle_taps();
         self.shared
             .in_the_background(Background::SweepLeftOver, Shared::sweep_left_over);
         self.shared.forget_attempts();
@@ -6782,11 +6834,12 @@ impl<C: Cluster, P: Processes> Worker<C, P> {
         let Some(maker) = self.maker(disk, Stage::Resolve) else {
             return;
         };
-        let (cluster, disk, image, node) = (
+        let (cluster, disk, image, node, asks) = (
             self.shared.parts.cluster.clone(),
             disk.clone(),
             image.clone(),
             self.shared.node(),
+            Arc::clone(&self.shared.asks),
         );
         tokio::spawn(async move {
             tracing::info!(%disk, image = image.image, "resolving the disk's image");
@@ -6797,9 +6850,6 @@ impl<C: Cluster, P: Processes> Worker<C, P> {
                     making.on == node && matches!(making.step, Step::Resolve(_))
                 })
             };
-            let mut pause = RESOLVE_FIRST_PAUSE;
-            let mut waited = false;
-            let (mut times, mut since) = (0, None);
             let ended = |waited: bool| {
                 if waited {
                     cluster.register(Change::DiskWaiting {
@@ -6808,48 +6858,48 @@ impl<C: Cluster, P: Processes> Worker<C, P> {
                     });
                 }
             };
+            // One question for every disk asked of this name at once: this
+            // disk waits on it, and says what it says, until its answer.
+            let (question, _waiting) =
+                asks.join(&image, &maker, RESOLVE_FIRST_PAUSE, RESOLVE_LONGEST_PAUSE);
+            let mut said = question.subscribe();
+            let mut waited: Option<String> = None;
             loop {
-                let (asking, asked) = (Arc::clone(&maker), image.clone());
-                let resolved = tokio::task::spawn_blocking(move || asking.resolve(&asked))
-                    .await
-                    .map_err(anyhow::Error::from)
-                    .and_then(|resolved| resolved);
-                match resolved {
-                    Err(error) if registry_busy(&error) => {
-                        if !resolving() {
-                            return ended(waited);
-                        }
-                        times += 1;
-                        let since = *since.get_or_insert_with(std::time::SystemTime::now);
-                        tracing::warn!(%disk, pause = ?pause, "the disk's image's registry answered what may change: it is asked again: {error:#}");
-                        waited = true;
-                        cluster.register(Change::DiskWaiting {
-                            disk: disk.clone(),
-                            why: Some(format!(
-                                "{error:#}; {}",
-                                virtax_images::asked_again(times, since, pause)
-                            )),
-                        });
-                        tokio::time::sleep(pause).await;
-                        if !resolving() {
-                            return ended(true);
-                        }
-                        pause = (pause * 2).min(RESOLVE_LONGEST_PAUSE);
-                    }
-                    resolved => {
-                        ended(waited);
+                let now = said.borrow_and_update().clone();
+                match now {
+                    asking::Asked::Answered(resolved) => {
+                        ended(waited.is_some());
                         cluster.register(match resolved {
                             Ok(digest) => {
                                 tracing::info!(%disk, %digest, "the disk's image is resolved");
                                 Change::Resolved { disk, digest }
                             }
-                            Err(error) => Change::DiskFailed {
-                                disk,
-                                why: format!("{error:#}"),
-                            },
+                            Err(why) => Change::DiskFailed { disk, why },
                         });
                         return;
                     }
+                    asking::Asked::Busy(why) if waited.as_ref() != Some(&why) => {
+                        if !resolving() {
+                            return ended(waited.is_some());
+                        }
+                        cluster.register(Change::DiskWaiting {
+                            disk: disk.clone(),
+                            why: Some(why.clone()),
+                        });
+                        waited = Some(why);
+                    }
+                    asking::Asked::Busy(_) | asking::Asked::Asking => {}
+                }
+                tokio::select! {
+                    changed = said.changed() => {
+                        if changed.is_err() {
+                            return ended(waited.is_some());
+                        }
+                    }
+                    () = tokio::time::sleep(RESOLVE_FIRST_PAUSE) => {}
+                }
+                if !resolving() {
+                    return ended(waited.is_some());
                 }
             }
         });
@@ -8612,13 +8662,15 @@ impl<C: Cluster, P: Processes> Shared<C, P> {
         if !lock(&self.expecting).contains_key(id) {
             bail!("no machine {id} is on its way here");
         }
+        // A chunk of an earlier attempt still being laid maps a region left
+        // over from it: waited for first, so that the region can go.
+        laying::drained(&self.attempt_of(id)).await?;
         {
             // A removal frees the region's pages: not on a thread of the
             // runtime every machine's work shares.
             let (shared, id) = (Arc::clone(self), id.clone());
             blocking(move || shared.remove_left_over(&id, keeping)).await?;
         }
-        laying::drained(&self.attempt_of(id)).await?;
         let started = Instant::now();
         let regions: Vec<Region> = self
             .parts
@@ -8984,6 +9036,7 @@ impl<C: Cluster, P: Processes> Shared<C, P> {
     /// nothing maps it, with the layers under it.
     async fn let_go_of(self: &Arc<Self>, id: &MachineId, regions: &[HeldRegion]) {
         let mut removed = Vec::new();
+        let mut gone = Vec::new();
         for region in regions {
             // Named before the region that holds them goes, so that no pass
             // forgets them before they are given up or kept for the machine.
@@ -9004,6 +9057,7 @@ impl<C: Cluster, P: Processes> Shared<C, P> {
                     self.leave_over(id, region, durable::Keeping::Synced);
                 }
                 Ok(Outcome::Done | Outcome::Missing) => {
+                    gone.push(region.clone());
                     removed.push(left_over::LeftOver {
                         region: region.name.clone(),
                         own: region.own.clone(),
@@ -9026,6 +9080,9 @@ impl<C: Cluster, P: Processes> Shared<C, P> {
             for region in &removed {
                 shared.give_up_or_keep(&machine, region);
             }
+            // Gone, they are left over no more: the next attempt finds
+            // nothing of this one to wait for.
+            shared.not_left_over(&machine, &gone, durable::Keeping::Synced);
         })
         .await;
     }
@@ -9993,6 +10050,7 @@ impl<C: Cluster, P: Processes> Hand<C, P> {
                         anyhow!("net {} of {id} names no routed network", net.name)
                     })?;
                     tap_indexes.insert(tap.clone(), network.tap(&name, scope, address)?);
+                    lock(&self.settling).coming(id);
                     network.lengthen(&name, redirect::COMING_QUEUE)?;
                     nets.push((tap, address, scope));
                 }
@@ -15805,6 +15863,7 @@ fn assets(boot: &Boot) -> Option<vmm::Assets> {
 mod tests;
 
 mod alter;
+mod asking;
 mod built;
 mod deleting;
 mod disks;
@@ -15816,6 +15875,7 @@ mod left_over;
 mod module_calls;
 mod redirect;
 pub mod runs;
+mod settling;
 mod stopping;
 mod straight;
 mod switch;

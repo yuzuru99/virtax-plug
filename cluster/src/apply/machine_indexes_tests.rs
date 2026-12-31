@@ -611,3 +611,321 @@ fn a_disk_two_kept_machines_have_is_used_by_and_not_let_go_for_the_first_by_key(
         "the machine first by key, not the one made first"
     );
 }
+
+/// How often the random run below met each kind of machine it is about.
+#[derive(Debug, Default)]
+struct Met {
+    /// Changes that a node applied, not refused.
+    done: usize,
+    /// A machine still running or paused while it is wanted stopped or
+    /// hibernated: what the sixteenth rules count and the fifteenth do not.
+    leaving: usize,
+    /// A machine moving to another worker.
+    moving: usize,
+    /// A machine wanted running on a worker it does not run on yet.
+    coming: usize,
+}
+
+/// A worker that joins with this build's rules, alive and large.
+fn worker_applying(state: &mut State, name: &str, at: &str) {
+    applied(
+        state,
+        Change::Join(proto::JoinNode {
+            name: String::from(name),
+            at: String::from(at),
+            kind: proto::NodeKind::Worker as i32,
+            applies: Some(crate::APPLIES),
+            has: Some(virtax_machine::proto::Has {
+                device_programs: Vec::new(),
+                architecture: virtax_machine::proto::Architecture::X8664 as i32,
+                interrupt_controllers: Vec::new(),
+            }),
+        }),
+    );
+    applied(
+        state,
+        Change::Health(proto::FoundHealth {
+            node: String::from(name),
+            found: proto::Found::Alive as i32,
+        }),
+    );
+    applied(
+        state,
+        Change::Capacity(proto::Capacity {
+            node: String::from(name),
+            cpus: 10_000,
+            memory_total: 1 << 40,
+            ..Default::default()
+        }),
+    );
+}
+
+/// A seeded run of the changes that move what a worker has given, at the
+/// fifteenth and at the sixteenth rules: starts and their give-ups, stops
+/// with a grace, hibernations and their call-offs, the worker's reports,
+/// moves and a worker found dead. After every change the memory each worker
+/// has given, as the derived sum has it, is its walk: at the fifteenth the
+/// machines wanted running or paused, at the sixteenth those that are or
+/// are wanted to be, and at both those moving to it.
+#[test]
+fn over_a_random_run_what_each_worker_has_given_is_its_walk_at_the_fifteenth_and_sixteenth_rules() {
+    const WORKERS: [&str; 3] = ["w1", "w2", "w3"];
+    for rules in [15, 16] {
+        for seed in 1..=4 {
+            let mut dice = Dice(seed * 7919 + u64::from(rules));
+            let mut state = State::from(proto::State {
+                rules: 15,
+                ..Default::default()
+            });
+            for (name, at) in [("w1", "10.9.0.1"), ("w2", "10.9.0.2"), ("w3", "10.9.0.3")] {
+                worker_applying(&mut state, name, at);
+            }
+            state.set_rules(rules);
+            applied(
+                &mut state,
+                Change::CreateNetwork(proto::CreateNetwork {
+                    extern_: None,
+                    own: None,
+                    id: String::from("n"),
+                    made: None,
+                    described: None,
+                    range: None,
+                }),
+            );
+            let mut met = Met::default();
+            let mut sequence = 0;
+            for step in 0..1_500u64 {
+                let what = format!("rules {rules}, seed {seed}, step {step}");
+                let outcome = match dice.roll(14) {
+                    0..=2 => {
+                        let own = format!("d{step}");
+                        disk(&mut state, &own);
+                        applied(
+                            &mut state,
+                            Change::CreateMachine(proto::CreateMachine {
+                                id: format!("m{step}"),
+                                made: None,
+                                start: Some(model::Start {
+                                    from: Some(model::start::From::Efi(model::FromEfi {
+                                        architecture: None,
+                                        disk: own,
+                                        size: Some(model::Size {
+                                            cpus: 1,
+                                            memory: (1 + dice.roll(4)) << 20,
+                                            most: None,
+                                        }),
+                                    })),
+                                }),
+                                described: None,
+                                devices: Vec::new(),
+                                on: String::from(dice.pick(&["", "w1", "w2", "w3"])),
+                            }),
+                        )
+                    }
+                    3..=4 => {
+                        // Its worker says where the machine is now.
+                        let Some(machine) = some_machine(&state, &mut dice) else {
+                            continue;
+                        };
+                        let Some(on) = machine.on.clone() else {
+                            continue;
+                        };
+                        let to = match dice.roll(5) {
+                            0 => Phase::Stopped,
+                            1 => Phase::Paused,
+                            2 => Phase::Hibernated,
+                            _ => machine.wanted(),
+                        };
+                        sequence += 1;
+                        applied(
+                            &mut state,
+                            Change::Reported(proto::Reported {
+                                reported: Some(Reported::Transition(proto::Transition {
+                                    machine: machine.id.clone(),
+                                    to: to as i32,
+                                    on: on.clone(),
+                                })),
+                                by: on,
+                                incarnation: 1,
+                                sequence,
+                                made_of: None,
+                            }),
+                        )
+                    }
+                    5 => {
+                        let Some(machine) = some_machine(&state, &mut dice) else {
+                            continue;
+                        };
+                        applied(
+                            &mut state,
+                            Change::HibernateMachine(proto::HibernateMachine {
+                                machine: machine.id,
+                            }),
+                        )
+                    }
+                    6 => {
+                        // A stop with a grace, or forced.
+                        let Some(machine) = some_machine(&state, &mut dice) else {
+                            continue;
+                        };
+                        let force = dice.roll(4) == 0;
+                        applied(
+                            &mut state,
+                            Change::StopMachine(proto::StopMachine {
+                                machine: machine.id,
+                                force,
+                                grace: if force { 0 } else { 300 },
+                            }),
+                        )
+                    }
+                    7 => {
+                        let Some(machine) = some_machine(&state, &mut dice) else {
+                            continue;
+                        };
+                        applied(
+                            &mut state,
+                            Change::StartMachine(proto::StartMachine {
+                                machine: machine.id,
+                                on: String::from(dice.pick(&["", "w1", "w2", "w3"])),
+                            }),
+                        )
+                    }
+                    8 => {
+                        let Some(machine) = some_machine(&state, &mut dice) else {
+                            continue;
+                        };
+                        applied(
+                            &mut state,
+                            Change::WakeMachine(proto::WakeMachine {
+                                machine: machine.id,
+                                on: String::new(),
+                            }),
+                        )
+                    }
+                    9 => {
+                        // A call-off: of a start (a start given up), or of the
+                        // machine's hibernation, whose point it names.
+                        let Some(machine) = some_machine(&state, &mut dice) else {
+                            continue;
+                        };
+                        let (doing, point) = match dice.roll(2) {
+                            0 => (proto::Doing::Start, String::new()),
+                            _ => (
+                                proto::Doing::Hibernation,
+                                machine.from.clone().unwrap_or_default(),
+                            ),
+                        };
+                        reported(
+                            &mut state,
+                            Reported::Stayed(proto::reported::Stayed {
+                                machine: machine.id,
+                                why: String::from("called off"),
+                                doing: doing.into(),
+                                at: None,
+                                point,
+                            }),
+                        )
+                    }
+                    10 => {
+                        let Some(machine) = some_machine(&state, &mut dice) else {
+                            continue;
+                        };
+                        reported(
+                            &mut state,
+                            Reported::Taken(proto::TakenHere {
+                                point: format!("{}.h{step}", machine.id),
+                                of: Some(proto::Taken {
+                                    memory: Vec::new(),
+                                    disks: Vec::new(),
+                                }),
+                                machine: machine.id,
+                            }),
+                        )
+                    }
+                    11 => {
+                        let Some(machine) = settled(&state, &mut dice) else {
+                            continue;
+                        };
+                        applied(
+                            &mut state,
+                            Change::MoveMachine(proto::MoveMachine {
+                                machine: machine.id.clone(),
+                                to: String::from(dice.pick(&WORKERS)),
+                                held_still_at_most: None,
+                                ..Default::default()
+                            }),
+                        )
+                    }
+                    12 => {
+                        let Some(machine) = some_machine(&state, &mut dice) else {
+                            continue;
+                        };
+                        let Some(to) = machine.moving.clone() else {
+                            continue;
+                        };
+                        let point = format!("{}.move.{step}", machine.id);
+                        reported(
+                            &mut state,
+                            Reported::Taken(proto::TakenHere {
+                                point: point.clone(),
+                                of: Some(proto::Taken {
+                                    memory: Vec::new(),
+                                    disks: Vec::new(),
+                                }),
+                                machine: machine.id.clone(),
+                            }),
+                        );
+                        reported(
+                            &mut state,
+                            Reported::Moved(proto::reported::Moved {
+                                machine: machine.id,
+                                to,
+                                from: point,
+                            }),
+                        )
+                    }
+                    _ => {
+                        // A worker found dead, or alive again.
+                        applied(
+                            &mut state,
+                            Change::Health(proto::FoundHealth {
+                                node: String::from(dice.pick(&WORKERS)),
+                                found: match dice.roll(3) {
+                                    0 => proto::Found::Dead,
+                                    _ => proto::Found::Alive,
+                                } as i32,
+                            }),
+                        )
+                    }
+                };
+                if matches!(outcome, Outcome::Done(_)) {
+                    met.done += 1;
+                }
+                for machine in state.table::<Machines>().in_order() {
+                    let there = |phase: Phase| matches!(phase, Phase::Running | Phase::Paused);
+                    if machine.on.is_some() && there(machine.phase()) && !there(machine.wanted()) {
+                        met.leaving += 1;
+                    }
+                    if machine.moving.is_some() {
+                        met.moving += 1;
+                    }
+                    if machine.on.is_some() && there(machine.wanted()) && !there(machine.phase()) {
+                        met.coming += 1;
+                    }
+                }
+                for worker in WORKERS {
+                    assert_eq!(
+                        place::given_to(&state, worker),
+                        place::given_to_walked(&state, worker),
+                        "{what}: what {worker} has given, derived and walked"
+                    );
+                }
+            }
+            eprintln!("rules {rules}, seed {seed}: {met:?}");
+            assert!(
+                met.done > 300 && met.leaving > 20 && met.moving > 5 && met.coming > 20,
+                "rules {rules}, seed {seed}: the run met too little: {met:?}"
+            );
+        }
+    }
+}

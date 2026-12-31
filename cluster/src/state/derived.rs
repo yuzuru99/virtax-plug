@@ -450,6 +450,10 @@ pub struct Derived {
     /// wanted running or paused, and by those moving to it. Fed by the
     /// machines table; what placement asks of a worker's room.
     pub(super) given: Summed<String>,
+    /// The memory each worker holds for its machines from the sixteenth
+    /// rules, by name: by the machines on it that run or are paused there,
+    /// or are wanted to, and by those moving to it.
+    pub(super) held: Summed<String>,
     /// Accounts by directory, fed by the accounts table: the hook's own
     /// proof until a real feeder is converted.
     #[cfg(test)]
@@ -515,6 +519,7 @@ impl Derived {
             layers: Counted::gathering(),
             unpointed: Unpointed::gathering(),
             given: Summed::gathering(),
+            held: Summed::gathering(),
             #[cfg(test)]
             directories: Counted::gathering(),
             pool_volumes: Counted::gathering(),
@@ -541,6 +546,7 @@ impl Derived {
             layers: self.layers.gathered(),
             unpointed: self.unpointed.gathered(),
             given: self.given.gathered(),
+            held: self.held.gathered(),
             #[cfg(test)]
             directories: self.directories.gathered(),
             pool_volumes: self.pool_volumes.gathered(),
@@ -588,6 +594,13 @@ impl Derived {
     /// paused and by those moving to it.
     pub fn given(&self, worker: &str) -> u64 {
         self.given.sum(&worker.to_owned())
+    }
+
+    /// The memory `worker` holds for its machines from the sixteenth rules:
+    /// by those on it that run or are paused there, or are wanted to, and
+    /// by those moving to it.
+    pub fn held(&self, worker: &str) -> u64 {
+        self.held.sum(&worker.to_owned())
     }
 
     /// What was taken of points that have no row of their own.

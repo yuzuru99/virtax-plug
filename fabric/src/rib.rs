@@ -95,8 +95,7 @@ pub struct Rib {
 
 impl Rib {
     /// The links as configured, each with its index and whether it has carrier now.
-    /// A link's check counts as passed until BFD says otherwise, so that a switch
-    /// without BFD is spoken to on its session alone.
+    /// A session's check is as its link says once it comes up ([`crate::check`]).
     #[must_use]
     pub fn new(own: EndpointAddress, links: impl IntoIterator<Item = (Link, u32, bool)>) -> Self {
         Self {
@@ -120,6 +119,8 @@ impl Rib {
     pub fn session(&mut self, link: &Link, index: u32, session: LinkSession) {
         let heard = self.link(link, index);
         match session {
+            // The link says how the new session's check stands as it says the
+            // session up, before anything is heard on it ([`crate::check`]).
             LinkSession::Up => {
                 heard.alive.session = true;
             }
@@ -140,6 +141,14 @@ impl Rib {
 
     pub fn checked(&mut self, link: &Link, index: u32, up: bool) {
         self.link(link, index).alive.checked = up;
+    }
+
+    /// Whether `link` carries routes now.
+    #[must_use]
+    pub fn carries(&self, link: &Link) -> bool {
+        self.links
+            .get(link)
+            .is_some_and(|routes| routes.alive.carries())
     }
 
     pub fn heard(&mut self, link: &Link, index: u32, heard: Heard) {

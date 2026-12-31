@@ -16,6 +16,7 @@ use tokio::task::JoinSet;
 use tokio::time::{Instant, sleep, sleep_until, timeout};
 
 use crate::bfd::{self, Bfd};
+use crate::check::{Check, Checker};
 use crate::config::Link;
 use crate::host::{Advertised, Advertisements};
 use crate::netlink::{Netlink, switch_among};
@@ -216,7 +217,11 @@ pub enum LinkEvent {
     Refresh,
     Down(Ended),
     Carrier(bool),
+    /// BFD's own change on the link.
     Checked(bfd::Change),
+    /// Whether the session's check passes ([`crate::check`]): what the
+    /// speaker carries by.
+    Passes(bool),
 }
 
 #[derive(Debug)]
@@ -635,6 +640,7 @@ async fn speak_on(
     let mut connections = Connections::new(settings.router_id);
     let mut connecting: JoinSet<io::Result<tokio::net::TcpStream>> = JoinSet::new();
     let mut checking_now: Option<Checking> = None;
+    let mut checker = Checker::default();
     // When BFD's sockets may be tried again after a try that failed, and
     // whether that failure was said.
     let mut check_at: Option<Instant> = None;
@@ -688,6 +694,7 @@ async fn speak_on(
                         tracing::warn!(%link, %error, again = ?CHECK_AGAIN, "BFD cannot run on the link: its sockets cannot be bound; the session's hold time alone finds the switch gone; tried again");
                     }
                     check_at = Some(Instant::now() + CHECK_AGAIN);
+                    say(link, &mut checker, Checker::cannot_run, &tell);
                 }
             }
         }
@@ -746,6 +753,11 @@ async fn speak_on(
                             running.tell(other, Command::Collision);
                         }
                         tell(LinkEvent::Up { agreed, own: at.own, index: at.index });
+                        let bfd_up = checking_now
+                            .as_ref()
+                            .is_some_and(|checking| checking.bfd.state() == bfd::State::Up);
+                        let runs_here = check && check_at.is_none();
+                        say(link, &mut checker, |checker| checker.session_up(bfd_up, runs_here, Instant::now()), &tell);
                     }
                     None => running.tell(id, Command::Collision),
                 },
@@ -763,6 +775,7 @@ async fn speak_on(
                     if lasting.take().is_some() {
                         patience = (patience * 2).min(MOST_PATIENCE);
                     }
+                    checker.session_down();
                     tell(LinkEvent::Down(ended));
                 }
             }
@@ -811,6 +824,9 @@ async fn speak_on(
             }
             () = sleep_until(try_at), if may_connect => {}
             () = sleep_until(check_at.unwrap_or_else(Instant::now)), if check && checking_now.is_none() && check_at.is_some() => {}
+            () = sleep_until(checker.deadline().unwrap_or_else(Instant::now)), if checker.deadline().is_some() => {
+                say(link, &mut checker, |checker| checker.waited(Instant::now()), &tell);
+            }
             () = sleep_until(lasting.unwrap_or_else(Instant::now)), if lasting.is_some() => {
                 lasting = None;
                 patience = TRY_EVERY;
@@ -821,6 +837,7 @@ async fn speak_on(
                 {
                     checking.next_send = no_later(checking.next_send, checking.bfd.interval(), Instant::now());
                     checked(link, change, &connections, &running, &tell);
+                    say(link, &mut checker, |checker| checker.changed(change), &tell);
                 }
             }
             () = sleep_until(bfd_send.unwrap_or_else(Instant::now)), if bfd_send.is_some() => {
@@ -845,6 +862,7 @@ async fn speak_on(
                     && *from.ip() == *checking.to.ip()
                     && let Some(packet) = bfd::Packet::read(&bfd_buffer[..received.length])
                 {
+                    say(link, &mut checker, |checker| checker.heard(&checking.bfd, &packet, Instant::now()), &tell);
                     let change = checking.bfd.received(&packet, Instant::now());
                     checking.next_send = no_later(checking.next_send, checking.bfd.interval(), Instant::now());
                     if checking.bfd.must_answer() {
@@ -853,6 +871,7 @@ async fn speak_on(
                     }
                     if let Some(change) = change {
                         checked(link, change, &connections, &running, &tell);
+                        say(link, &mut checker, |checker| checker.changed(change), &tell);
                     }
                 }
             }
@@ -888,3 +907,30 @@ mod tests;
 #[cfg(test)]
 #[path = "link_space_tests.rs"]
 pub(crate) mod space;
+
+/// Takes the session's check a step, and tells the speaker whether the
+/// session passes when that changed, saying why.
+fn say(
+    link: &Link,
+    checker: &mut Checker,
+    step: impl FnOnce(&mut Checker) -> Option<bool>,
+    tell: &impl Fn(LinkEvent),
+) {
+    let Some(passes) = step(checker) else {
+        return;
+    };
+    match checker.check() {
+        Check::Waiting { .. } => {
+            tracing::info!(%link, wait = ?crate::check::WAIT, "the link's session waits for BFD from its switch before it carries");
+        }
+        Check::Speaking { .. } => {
+            tracing::info!(%link, wait = ?crate::check::WAIT, "the switch speaks BFD on the link's session: the link carries once BFD is up, or once the switch has said nothing for the wait");
+        }
+        Check::Up => tracing::info!(%link, "BFD is up on the link's session: the link carries"),
+        Check::NotRun => {
+            tracing::info!(%link, "BFD does not check the link's session (the switch says nothing of it or has it administratively down, or this host cannot run it): the link carries, and the session's hold time alone finds the switch gone")
+        }
+        Check::Failed | Check::Idle => {}
+    }
+    tell(LinkEvent::Passes(passes));
+}

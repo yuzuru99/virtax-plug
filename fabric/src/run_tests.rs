@@ -98,12 +98,29 @@ fn the_speaker_begins_in_a_namespace_speaks_to_a_switch_and_serves_only_its_user
             "only the worker's user reaches the speaker"
         );
         let mut client = SpeakerClient::new(virtax_program::unix_channel(socket.clone()));
-        let seen = client
-            .seen(SeenRequest {})
-            .await
-            .expect("seen")
-            .into_inner();
-        let links = seen.endpoint.expect("an endpoint").links;
+        // The switch here runs no BFD: the link carries, and is said up, once
+        // its session has waited for BFD in vain.
+        let mut seen = None;
+        for _ in 0..40 {
+            let now = client
+                .seen(SeenRequest {})
+                .await
+                .expect("seen")
+                .into_inner();
+            let up = now.endpoint.as_ref().is_some_and(|endpoint| {
+                endpoint
+                    .links
+                    .iter()
+                    .any(|link| link.link == "left" && link.up)
+            });
+            seen = Some(now);
+            if up {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(250)).await;
+        }
+        let seen = seen.expect("seen");
+        let links = seen.endpoint.as_ref().expect("an endpoint").links.clone();
         assert!(
             links.iter().any(|link| link.link == "left" && link.up),
             "{links:?}"

@@ -44,6 +44,26 @@ pub(super) fn given(machine: &proto::Placed) -> impl Iterator<Item = (String, u6
         .map(move |worker| (worker, memory))
 }
 
+/// The workers `machine` holds memory on from the sixteenth rules: the one
+/// it is on while it runs or is paused there, or is wanted to, which is from
+/// the change that places it there until its worker says it has stopped or
+/// is hibernated; and the one it is moving to.
+pub(super) fn held(machine: &proto::Placed) -> impl Iterator<Item = (String, u64)> {
+    let memory = machine.shape.as_ref().map_or(0, |shape| shape.memory);
+    let there = |phase: Phase| matches!(phase, Phase::Running | Phase::Paused);
+    let on = machine
+        .on
+        .clone()
+        .filter(|_| there(machine.wanted()) || there(machine.phase()));
+    let moving = machine
+        .moving
+        .clone()
+        .filter(|moving| on.as_ref() != Some(moving));
+    on.into_iter()
+        .chain(moving)
+        .map(move |worker| (worker, memory))
+}
+
 crate::ordered!(Machines => "machines_taken"; feeds itself);
 
 /// A machine names no layer (its regions are a kind of their own); it
@@ -54,6 +74,10 @@ impl Feeds for Machines {
         derived.given.moved(
             before.into_iter().flat_map(given),
             after.into_iter().flat_map(given),
+        );
+        derived.held.moved(
+            before.into_iter().flat_map(held),
+            after.into_iter().flat_map(held),
         );
     }
 

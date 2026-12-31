@@ -35,6 +35,13 @@ fn hmac(key: &[u8], message: &[u8]) -> Vec<u8> {
     hashing.finalize().to_vec()
 }
 
+/// Whether a problem's body names its status.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum Body {
+    Named,
+    Unnamed,
+}
+
 /// What becomes of an order once it is finalized.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Fate {
@@ -58,6 +65,13 @@ struct Authority {
     finalized: usize,
     processing: Duration,
     fate: Option<Fate>,
+    /// Problems the authority answers the next asks of an order with, one
+    /// an ask, before it answers them again as it would: the answer's HTTP
+    /// status and the ACME error's type, which the body names with that
+    /// status where it is `Named`, without it where `Unnamed`, and not at all
+    /// (a body of `{}`, as a proxy before the authority answers) where the
+    /// type is empty.
+    problems: std::collections::VecDeque<(u16, &'static str, Body)>,
 }
 
 /// An ACME authority in this process, as ZeroSSL behaves: it wants an
@@ -203,7 +217,23 @@ impl Fake {
                     json(self.order_json(n)),
                 )
             }
-            ["order", n] => (200, None, json(self.order_json(n.parse().unwrap()))),
+            ["order", n] => {
+                let problem = self.authority().problems.pop_front();
+                match problem {
+                    Some((status, "", _)) => (status, None, json(serde_json::json!({}))),
+                    Some((status, kind, body)) => {
+                        let mut problem = serde_json::json!({
+                            "type": format!("urn:ietf:params:acme:error:{kind}"),
+                            "detail": format!("the authority answers {status} {kind}"),
+                        });
+                        if body == Body::Named {
+                            problem["status"] = serde_json::json!(status);
+                        }
+                        (status, None, json(problem))
+                    }
+                    None => (200, None, json(self.order_json(n.parse().unwrap()))),
+                }
+            }
             ["authz", n, i] => {
                 let (n, i): (usize, usize) = (n.parse().unwrap(), i.parse().unwrap());
                 let authority = self.authority();
@@ -613,4 +643,148 @@ async fn a_proof_left_in_place_is_taken_away_once_the_order_is_seen_through() {
     .expect("issued");
     assert_eq!(*kept.proofs.lock().unwrap(), 1, "proved once");
     assert!(!kept.proving("own-app"), "nothing of the proof is left");
+}
+
+/// An order kept past half an hour, then asked of an authority that is only
+/// busy (503 rateLimited, 500 serverInternal, 429 rateLimited, a 408): each
+/// such try fails and keeps the order, and the next one sees that same order through. No second
+/// order is made while the first may still be answered.
+#[tokio::test(start_paused = true)]
+async fn an_order_asked_of_a_busy_authority_is_kept_and_seen_through_later() {
+    let fake = Fake::new(Duration::from_secs(45 * 60));
+    let (account, _) = bound(&fake, &mac()).await.unwrap();
+    let kept = Kept::default();
+    let (at, hostnames) = (directory(), names());
+    let try_it = || {
+        see_through(
+            &kept,
+            &account,
+            &at,
+            "own-app",
+            &hostnames,
+            Challenge::Dns01,
+        )
+    };
+    let why = try_it()
+        .await
+        .err()
+        .expect("not answered within half an hour");
+    assert!(why.contains("half an hour"), "{why}");
+    for (status, kind, body) in [
+        (503, "rateLimited", Body::Named),
+        (500, "serverInternal", Body::Named),
+        (429, "rateLimited", Body::Named),
+        (408, "malformed", Body::Named),
+        (400, "badNonce", Body::Named),
+        (503, "", Body::Unnamed),
+        (429, "rateLimited", Body::Unnamed),
+        (502, "serverInternal", Body::Unnamed),
+    ] {
+        tokio::time::sleep(Duration::from_secs(3600)).await;
+        // instant-acme asks again after a badNonce, three times, before it
+        // hands the problem up: the authority answers each the same.
+        let times = if kind == "badNonce" { 4 } else { 1 };
+        for _ in 0..times {
+            fake.authority().problems.push_back((status, kind, body));
+        }
+        let why = try_it().await.err().expect("the authority is busy");
+        assert!(
+            kept.ordered("own-app").is_some(),
+            "{status} {kind}: the order is kept: {why}"
+        );
+    }
+    let got = try_it()
+        .await
+        .expect("the same order is issued once the authority answers");
+    assert_eq!(fake.authority().orders.len(), 1, "no second order");
+    for_its_key(&got);
+}
+
+/// An order the authority refuses to answer for is forgotten: one it no
+/// longer has (404, 410), one this account may not ask of (403
+/// unauthorized; 400 accountDoesNotExist), and any other refusal (400
+/// malformed): the try fails, and the next one makes one new order.
+#[tokio::test(start_paused = true)]
+async fn an_order_the_authority_no_longer_has_is_forgotten_and_one_new_is_made() {
+    for (status, kind, body) in [
+        (404, "malformed", Body::Named),
+        (410, "malformed", Body::Named),
+        (403, "unauthorized", Body::Named),
+        (400, "accountDoesNotExist", Body::Named),
+        (400, "malformed", Body::Named),
+        (400, "malformed", Body::Unnamed),
+        (403, "unauthorized", Body::Unnamed),
+    ] {
+        let fake = Fake::new(Duration::from_secs(45 * 60));
+        let (account, _) = bound(&fake, &mac()).await.unwrap();
+        let kept = Kept::default();
+        let (at, hostnames) = (directory(), names());
+        let try_it = || {
+            see_through(
+                &kept,
+                &account,
+                &at,
+                "own-app",
+                &hostnames,
+                Challenge::Dns01,
+            )
+        };
+        let _ = try_it()
+            .await
+            .err()
+            .expect("not answered within half an hour");
+        tokio::time::sleep(Duration::from_secs(3600)).await;
+        fake.authority().problems.push_back((status, kind, body));
+        let why = try_it().await.err().expect("the order is gone");
+        assert!(
+            kept.ordered("own-app").is_none(),
+            "{status} {kind}: forgotten: {why}"
+        );
+        assert!(why.contains("no longer has the order"), "{why}");
+        fake.authority().processing = Duration::ZERO;
+        let got = try_it().await.expect("one new order is issued");
+        assert_eq!(
+            fake.authority().orders.len(),
+            2,
+            "{status} {kind}: exactly one new order"
+        );
+        for_its_key(&got);
+    }
+}
+
+/// An order kept seven days and more is forgotten at the first problem its
+/// authority answers, even one that would keep a younger order (503
+/// rateLimited): the try fails, and the next one makes one new order.
+#[tokio::test(start_paused = true)]
+async fn an_order_kept_a_week_is_forgotten_at_any_problem() {
+    let fake = Fake::new(Duration::from_secs(45 * 60));
+    let (account, _) = bound(&fake, &mac()).await.unwrap();
+    let kept = Kept::default();
+    let (at, hostnames) = (directory(), names());
+    let try_it = || {
+        see_through(
+            &kept,
+            &account,
+            &at,
+            "own-app",
+            &hostnames,
+            Challenge::Dns01,
+        )
+    };
+    let _ = try_it()
+        .await
+        .err()
+        .expect("not answered within half an hour");
+    let mut aged = kept.ordered("own-app").expect("kept");
+    aged.at -= 8 * 86_400;
+    kept.order("own-app", Some(aged)).await.expect("kept older");
+    fake.authority()
+        .problems
+        .push_back((503, "rateLimited", Body::Named));
+    let why = try_it().await.err().expect("the order is a week old");
+    assert!(kept.ordered("own-app").is_none(), "forgotten: {why}");
+    fake.authority().processing = Duration::ZERO;
+    let got = try_it().await.expect("one new order is issued");
+    assert_eq!(fake.authority().orders.len(), 2, "exactly one new order");
+    for_its_key(&got);
 }

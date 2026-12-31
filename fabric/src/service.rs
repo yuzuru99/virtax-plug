@@ -278,9 +278,11 @@ impl Speaker for Service {
                 links: seen
                     .links
                     .into_iter()
+                    // A link is said up only while it carries: one whose
+                    // session is up and whose check has not passed is not.
                     .map(|state| proto::LinkSeen {
                         link: state.link.to_string(),
-                        up: state.up,
+                        up: state.up && state.carries,
                     })
                     .collect(),
             }),

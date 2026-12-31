@@ -104,7 +104,8 @@ message SpeakerSeen {
   EndpointSeen endpoint = 1;
   repeated ConnectedSeen connected = 2;
   repeated PassedOver passed_over = 3;
-  // For each link whose session is up, how long it has been up without a break.
+  // For each link that carries, how long it has carried without a break: its
+  // session up, its carrier there and its check passed.
   repeated Held held = 4;
 }
 

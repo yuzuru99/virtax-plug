@@ -256,13 +256,35 @@ func authenticator(username, password string) authn.Authenticator {
 // check, so that it asks the registry nothing more than the manifest; the
 // fetch for a disk or for files does.
 func fetch(ctx context.Context, reference name.Reference, username, password string, r *reach, architecture string, checked bool) (v1.Image, error) {
-	options := []remote.Option{
+	img, _, err := fetchNamed(ctx, reference, username, password, r, architecture, checked)
+	return img, err
+}
+
+// asking is how the registry of reference is asked: through the reach's
+// transport, which notes a busy answer's Retry-After, with the credential.
+func asking(ctx context.Context, reference name.Reference, username, password string, r *reach) []remote.Option {
+	return []remote.Option{
 		remote.WithContext(ctx),
-		remote.WithTransport(keptFor(r.transport(), reference, username != "" || password != "", r.anyTokenHost)),
+		remote.WithTransport(keptFor(notingRetryAfter{r.transport()}, reference, username != "" || password != "", r.anyTokenHost)),
 		remote.WithAuth(authenticator(username, password)),
 	}
-	img, err := remote.Image(reference, append(options, remote.WithPlatform(v1.Platform{OS: "linux", Architecture: architecture}))...)
+}
+
+// fetchNamed is fetch, with the digest of what the name itself stands for:
+// the index's for a name of many variants, else the image's own.
+func fetchNamed(ctx context.Context, reference name.Reference, username, password string, r *reach, architecture string, checked bool) (img v1.Image, named v1.Hash, err error) {
+	options := asking(ctx, reference, username, password, r)
+	desc, err := remote.Get(reference, append(options, remote.WithPlatform(v1.Platform{OS: "linux", Architecture: architecture}))...)
+	if err == nil {
+		named = desc.Digest
+		img, err = desc.Image()
+	}
 	if err != nil {
+		// A registry that is busy is not asked again only to word its
+		// answer: what it said is the failure.
+		if passing(err) {
+			return nil, v1.Hash{}, err
+		}
 		// Said to lack the variant only when its index is read and lacks it:
 		// any other failure is the registry's, in its own words.
 		if offered := variants(reference, options); len(offered) > 0 && !offers(offered, architecture) {
@@ -270,21 +292,21 @@ func fetch(ctx context.Context, reference name.Reference, username, password str
 				system, arch, _ := strings.Cut(variant, "/")
 				offered[at] = platformSaid(system) + "/" + platformSaid(arch)
 			}
-			return nil, oursf("%s has no variant for linux/%s; it has %s", reference, architecture, strings.Join(offered, ", "))
+			return nil, v1.Hash{}, oursf("%s has no variant for linux/%s; it has %s", reference, architecture, strings.Join(offered, ", "))
 		}
-		return nil, err
+		return nil, v1.Hash{}, err
 	}
 	if !checked {
-		return img, nil
+		return img, named, nil
 	}
 	file, err := img.ConfigFile()
 	if err != nil {
-		return nil, err
+		return nil, v1.Hash{}, err
 	}
 	if file.Architecture != "" && file.Architecture != architecture {
-		return nil, oursf("%s is for %s/%s, and the disk was asked for linux/%s", reference, platformSaid(file.OS), platformSaid(file.Architecture), architecture)
+		return nil, v1.Hash{}, oursf("%s is for %s/%s, and the disk was asked for linux/%s", reference, platformSaid(file.OS), platformSaid(file.Architecture), architecture)
 	}
-	return img, nil
+	return img, named, nil
 }
 
 // variants are the platforms an index offers, as os/architecture: none when
@@ -348,7 +370,7 @@ func said(img v1.Image) ([]byte, error) {
 }
 
 //export virtax_images_resolve
-func virtax_images_resolve(image, username, password, reachText, architecture *C.char, stallMillis C.uint64_t, digest, reason **C.char) (code C.int) {
+func virtax_images_resolve(image, username, password, reachText, architecture, knownNamed, knownDigest *C.char, stallMillis C.uint64_t, digest, named, reason **C.char, retryAfterMillis *C.uint64_t) (code C.int) {
 	defer caught(func(why string) {
 		*reason = told(why)
 		code = unusable
@@ -365,7 +387,30 @@ func virtax_images_resolve(image, username, password, reachText, architecture *C
 	}
 	stalling := watchdog("the registry", stallMillis)
 	defer stalling.stop()
-	img, err := fetch(stalling.ctx, reference, C.GoString(username), C.GoString(password), r, C.GoString(architecture), false)
+	// What a busy registry says of when to ask it again, said back with
+	// its answer.
+	said := &retryAfter{}
+	defer func() {
+		if code == busy {
+			*retryAfterMillis = C.uint64_t(said.said().Milliseconds())
+		}
+	}()
+	ctx := withRetryAfter(stalling.ctx, said)
+	user, secret := C.GoString(username), C.GoString(password)
+	if known := C.GoString(knownNamed); known != "" {
+		answer, standsFor, sure, err := headed(ctx, reference, user, secret, r, known, C.GoString(knownDigest))
+		if err != nil {
+			err = stalling.why(err)
+			*reason = toldOf("resolving the image", err)
+			return answered(err)
+		}
+		if sure {
+			*digest = C.CString(answer)
+			*named = C.CString(standsFor)
+			return done
+		}
+	}
+	img, standsFor, err := fetchNamed(ctx, reference, user, secret, r, C.GoString(architecture), false)
 	if err != nil {
 		err = stalling.why(err)
 		*reason = toldOf("resolving the image", err)
@@ -378,7 +423,33 @@ func virtax_images_resolve(image, username, password, reachText, architecture *C
 		return answered(err)
 	}
 	*digest = C.CString(resolved.String())
+	*named = C.CString(standsFor.String())
 	return done
+}
+
+// headed asks with a HEAD what the name stands for now, where it last stood
+// for knownNamed and, on the architecture asked, for knownDigest: the
+// manifest's digest and what the name stands for, sure when the HEAD's
+// answer gives them without a GET, because the name still stands for
+// knownNamed or now for a single image of its own.
+// A busy registry is the failure; any other failure of the HEAD, or an
+// answer without the digest, leaves it to the GET. A HEAD is trusted as it
+// answers: one that stays stale on the same index keeps the old digest for
+// as long as it does.
+func headed(ctx context.Context, reference name.Reference, username, password string, r *reach, knownNamed, knownDigest string) (string, string, bool, error) {
+	head, err := remote.Head(reference, asking(ctx, reference, username, password, r)...)
+	switch {
+	case err != nil && passing(err):
+		return "", "", false, err
+	case err != nil:
+		return "", "", false, nil
+	case head.Digest.String() == knownNamed:
+		return knownDigest, knownNamed, true, nil
+	case head.MediaType.IsImage():
+		return head.Digest.String(), head.Digest.String(), true, nil
+	default:
+		return "", "", false, nil
+	}
 }
 
 //export virtax_images_from_image

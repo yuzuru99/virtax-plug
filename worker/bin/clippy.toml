@@ -1,0 +1,14 @@
+# This file replaces the workspace's clippy.toml for the worker: clippy reads
+# the nearest one alone, so the root's settings are repeated here.
+allow-unwrap-in-tests = true
+
+# The worker links Go (worker/images): every signal handler it installs must
+# have SA_ONSTACK, so it listens for signals only through onstack.rs.
+disallowed-methods = [
+    { path = "tokio::signal::unix::signal", reason = "listen through crate::onstack::signal, which gives handlers SA_ONSTACK" },
+    { path = "tokio::signal::ctrl_c", reason = "it installs SIGINT: listen through crate::onstack::signal" },
+    { path = "libc::sigaction", reason = "handlers are installed in onstack.rs alone, with SA_ONSTACK" },
+    { path = "libc::signal", reason = "handlers are installed in onstack.rs alone, with SA_ONSTACK" },
+    { path = "nix::sys::signal::sigaction", reason = "handlers are installed in onstack.rs alone, with SA_ONSTACK" },
+    { path = "nix::sys::signal::signal", reason = "handlers are installed in onstack.rs alone, with SA_ONSTACK" },
+]

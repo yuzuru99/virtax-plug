@@ -347,7 +347,15 @@ pub struct FoundTap {
     pub tap: TapName,
     pub scope: Scope,
     pub address: Ipv4Addr,
+    /// Whether its machine is still on its way here, its tap lengthened for
+    /// it ([`Network::lengthen`]): its length is left as it is.
+    pub coming: bool,
 }
+
+/// How many frames each queue of a tap holds unread, as the kernel makes a
+/// tap (ether_setup's DEFAULT_TX_QUEUE_LEN), and as the worker leaves it but
+/// while a machine is on its way to it.
+pub const TAP_QUEUE: u32 = 1_000;
 
 /// The addresses whose connections are to be forgotten once `routes` apply
 /// over `before`: those that no longer have a net in the routes, and those
@@ -667,6 +675,14 @@ impl Network {
                 continue;
             }
             let program = Program::at_the_tap(tap.scope);
+            // A tap of a machine that moved here keeps the length it had on
+            // its way until its queues are settled.
+            let tap_name = tap.tap.clone();
+            if !tap.coming
+                && let Err(error) = self.settle(&tap_name)
+            {
+                warn!(tap = name, index, error = %error, "the tap's queues keep the length they have");
+            }
             match self.update(
                 program,
                 Hook::new(index, TcAttachType::Ingress, Order::Last),
@@ -1307,6 +1323,19 @@ impl Network {
         // apply then finds the device made.
         self.names_with(name, scope)?;
         Ok(index)
+    }
+
+    /// Lets each queue of tap `name` hold as many frames as a tap as it is
+    /// made does ([`TAP_QUEUE`]) once its machine runs here: what [`Self::lengthen`]
+    /// gave a machine on its way is for its way only, and each queue's ring
+    /// is as long as the length says for as long as the tap lasts. What a
+    /// queue holds beyond it as it is set is dropped, so it is set once the
+    /// machine has read what waited for it.
+    pub fn settle(&mut self, name: &TapName) -> Result<(), Error> {
+        let index = system::index(name.as_str()).ok_or_else(|| Error::NoTap(name.clone()))?;
+        self.netlink.set(index, Change::QueueLength(TAP_QUEUE))?;
+        info!(tap = %name, frames = TAP_QUEUE, "the tap's queues hold what a tap's do");
+        Ok(())
     }
 
     /// Lets each queue of tap `name` hold `frames` frames unread before it

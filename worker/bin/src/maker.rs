@@ -67,8 +67,32 @@ pub struct Unsettled {
 
 pub use engine::Readability;
 
+/// What a name stood for when it was last asked of its registry.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Resolution {
+    /// The manifest's digest on the disk's architecture.
+    pub digest: ImageDigest,
+    /// The digest of what the name itself stands for: its index, for a
+    /// name of many variants.
+    pub named: ImageDigest,
+}
+
 pub trait Maker: Send + Sync + 'static {
     fn resolve(&self, image: &Image) -> anyhow::Result<ImageDigest>;
+
+    /// [`Maker::resolve`], where `known` is what the name stood for when it
+    /// was last asked, for the registry to be asked as cheaply as it allows.
+    fn resolve_knowing(
+        &self,
+        image: &Image,
+        _known: Option<&Resolution>,
+    ) -> anyhow::Result<Resolution> {
+        let digest = self.resolve(image)?;
+        Ok(Resolution {
+            named: digest.clone(),
+            digest,
+        })
+    }
 
     fn make(
         &self,
@@ -393,13 +417,29 @@ fn credentials(image: &Image) -> Option<virtax_images::Credentials> {
 
 impl Maker for Images {
     fn resolve(&self, image: &Image) -> anyhow::Result<ImageDigest> {
-        let digest = virtax_images::resolve_for(
+        Ok(self.resolve_knowing(image, None)?.digest)
+    }
+
+    fn resolve_knowing(
+        &self,
+        image: &Image,
+        known: Option<&Resolution>,
+    ) -> anyhow::Result<Resolution> {
+        let known = known.map(|known| virtax_images::Resolution {
+            digest: virtax_images::ImageDigest::new(known.digest.0.as_str()),
+            named: virtax_images::ImageDigest::new(known.named.0.as_str()),
+        });
+        let resolved = virtax_images::resolve_knowing(
             &virtax_images::ImageName::new(image.image.as_str()),
             credentials(image).as_ref(),
             &virtax_images::Reach::Public((self.reach)()),
             image.architecture(),
+            known.as_ref(),
         )?;
-        Ok(ImageDigest::from(digest.as_str()))
+        Ok(Resolution {
+            digest: ImageDigest::from(resolved.digest.as_str()),
+            named: ImageDigest::from(resolved.named.as_str()),
+        })
     }
 
     fn make(

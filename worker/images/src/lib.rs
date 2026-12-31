@@ -171,7 +171,13 @@ pub enum ImageError {
     /// The registry answered what may change when asked again: too many
     /// requests, an error of its own, a timeout, a cut connection.
     #[error("the registry of {image} answered: {reason}")]
-    Busy { image: ImageName, reason: String },
+    Busy {
+        image: ImageName,
+        reason: String,
+        /// How long the registry said to wait before it is asked again (its
+        /// Retry-After), when it said.
+        retry_after: Option<std::time::Duration>,
+    },
     #[error("the sink refused a write")]
     Sink(#[source] io::Error),
 }
@@ -342,15 +348,50 @@ pub fn resolve_for(
     reach: &Reach,
     architecture: Architecture,
 ) -> Result<ImageDigest, ImageError> {
-    match go::resolve(image.as_str(), credentials, &reach.told(), architecture) {
-        go::Resolved::Digest(digest) => Ok(ImageDigest(digest)),
+    resolve_knowing(image, credentials, reach, architecture, None).map(|resolved| resolved.digest)
+}
+
+/// What a name stood for when it was last asked.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Resolution {
+    /// The manifest's digest on the architecture asked.
+    pub digest: ImageDigest,
+    /// The digest of what the name itself stands for: its index, for a
+    /// name of many variants.
+    pub named: ImageDigest,
+}
+
+/// [`resolve_for`], where `known` is what the name stood for when it was
+/// last asked: the registry is asked first with a HEAD, and the manifest is
+/// fetched only when the HEAD does not answer a digest, or answers an index
+/// other than the one known.
+pub fn resolve_knowing(
+    image: &ImageName,
+    credentials: Option<&Credentials>,
+    reach: &Reach,
+    architecture: Architecture,
+    known: Option<&Resolution>,
+) -> Result<Resolution, ImageError> {
+    let known = known.map(|known| (known.named.as_str(), known.digest.as_str()));
+    match go::resolve(
+        image.as_str(),
+        credentials,
+        &reach.told(),
+        architecture,
+        known,
+    ) {
+        go::Resolved::Digest(digest, named) => Ok(Resolution {
+            digest: ImageDigest(digest),
+            named: ImageDigest(named),
+        }),
         go::Resolved::Unusable(reason) => Err(ImageError::NoSuchImage {
             image: image.clone(),
             reason,
         }),
-        go::Resolved::Busy(reason) => Err(ImageError::Busy {
+        go::Resolved::Busy(reason, retry_after) => Err(ImageError::Busy {
             image: image.clone(),
             reason,
+            retry_after,
         }),
     }
 }
@@ -469,6 +510,7 @@ fn converted(
         go::Outcome::Busy(reason) => Err(ImageError::Busy {
             image: image.clone(),
             reason,
+            retry_after: None,
         }),
         go::Outcome::Refused(error) => Err(ImageError::Sink(error)),
     }

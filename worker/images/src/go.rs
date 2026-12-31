@@ -20,9 +20,13 @@ unsafe extern "C" {
         password: *const c_char,
         reach: *const c_char,
         architecture: *const c_char,
+        known_named: *const c_char,
+        known_digest: *const c_char,
         stall_millis: u64,
         digest: *mut *mut c_char,
+        named: *mut *mut c_char,
         reason: *mut *mut c_char,
+        retry_after_millis: *mut u64,
     ) -> c_int;
     fn virtax_images_from_image(
         image: *const c_char,
@@ -202,9 +206,12 @@ fn secret(credentials: Option<&Credentials>) -> (&str, &str) {
 }
 
 pub(crate) enum Resolved {
-    Digest(String),
+    /// The manifest's digest, and the digest of what the name stands for.
+    Digest(String, String),
     Unusable(String),
-    Busy(String),
+    /// What may change when asked again, and how long the registry said to
+    /// wait before it is (its Retry-After), when it said.
+    Busy(String, Option<std::time::Duration>),
 }
 
 pub(crate) fn resolve(
@@ -212,20 +219,34 @@ pub(crate) fn resolve(
     credentials: Option<&Credentials>,
     reach: &str,
     architecture: Architecture,
+    known: Option<(&str, &str)>,
 ) -> Resolved {
     let (username, password) = secret(credentials);
-    let [image, username, password, reach, architecture] = match words([
+    let (known_named, known_digest) = known.unwrap_or_default();
+    let [
+        image,
+        username,
+        password,
+        reach,
+        architecture,
+        known_named,
+        known_digest,
+    ] = match words([
         ("the image's name", image),
         ("the registry's user name", username),
         ("the registry's password", password),
         ("the reach", reach),
         ("the architecture", architecture.oci()),
+        ("what the name stood for", known_named),
+        ("the digest it stood for", known_digest),
     ]) {
         Ok(words) => words,
         Err(reason) => return Resolved::Unusable(reason),
     };
     let mut digest = GoText(ptr::null_mut());
+    let mut named = GoText(ptr::null_mut());
     let mut reason = GoText(ptr::null_mut());
+    let mut retry_after: u64 = 0;
     // SAFETY: every pointer is alive for the call; Go reads the strings and writes
     // the outputs before it returns.
     let code = unsafe {
@@ -235,14 +256,21 @@ pub(crate) fn resolve(
             password.as_ptr(),
             reach.as_ptr(),
             architecture.as_ptr(),
+            known_named.as_ptr(),
+            known_digest.as_ptr(),
             millis(STALL),
             &raw mut digest.0,
+            &raw mut named.0,
             &raw mut reason.0,
+            &raw mut retry_after,
         )
     };
     match code {
-        DONE => Resolved::Digest(digest.read()),
-        BUSY => Resolved::Busy(reason.read()),
+        DONE => Resolved::Digest(digest.read(), named.read()),
+        BUSY => Resolved::Busy(
+            reason.read(),
+            (retry_after > 0).then(|| std::time::Duration::from_millis(retry_after)),
+        ),
         _ => Resolved::Unusable(reason.read()),
     }
 }

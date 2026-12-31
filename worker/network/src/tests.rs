@@ -1344,6 +1344,7 @@ fn across_the_restart(
         tap: tapped.clone(),
         scope: crate::Scope::Cluster,
         address: machine,
+        coming: false,
     }]);
     let taken_at = start.elapsed();
     std::thread::sleep(Duration::from_millis(300));
@@ -3345,6 +3346,171 @@ fn the_tap_of_a_machine_on_its_way_holds_more_frames_a_queue() {
             .expect("ip runs");
         let shown = String::from_utf8_lossy(&shown.stdout);
         assert!(shown.contains("qlen 10000"), "{shown}");
+    });
+}
+
+/// The queue discipline at the root of tap `name`, as tc shows it.
+fn root_queue(name: &TapName) -> String {
+    let shown = std::process::Command::new("tc")
+        .args(["qdisc", "show", "dev", name.as_str(), "root"])
+        .output()
+        .expect("tc runs");
+    String::from_utf8_lossy(&shown.stdout)
+        .split_whitespace()
+        .nth(1)
+        .unwrap_or_default()
+        .to_owned()
+}
+
+/// Sends `frames` frames of 60 bytes to everyone out of device `index`, as
+/// the host does to a machine: through the device's queue discipline, if it
+/// has one, to its driver. What the driver drops is not said.
+fn send_out_of(index: u32, frames: usize) {
+    // SAFETY: socket takes no pointer; the descriptor it answers is owned below.
+    let socket = unsafe { libc::socket(libc::AF_PACKET, libc::SOCK_RAW | libc::SOCK_CLOEXEC, 0) };
+    assert!(
+        socket >= 0,
+        "a packet socket: {}",
+        io::Error::last_os_error()
+    );
+    // SAFETY: the descriptor was just opened and is owned by nothing else.
+    let socket = unsafe { <std::os::fd::OwnedFd as std::os::fd::FromRawFd>::from_raw_fd(socket) };
+    // SAFETY: sockaddr_ll is plain data for which all zeroes is a valid value.
+    let mut to: libc::sockaddr_ll = unsafe { std::mem::zeroed() };
+    to.sll_family = u16::try_from(libc::AF_PACKET).expect("a family");
+    to.sll_ifindex = i32::try_from(index).expect("an index");
+    to.sll_halen = 6;
+    to.sll_addr[..6].fill(0xff);
+    let mut frame = [0u8; 60];
+    frame[..6].fill(0xff);
+    frame[6..12].copy_from_slice(&[2, 0, 0, 0, 0, 1]);
+    frame[12..14].copy_from_slice(&0x88b5u16.to_be_bytes());
+    let length = u32::try_from(std::mem::size_of::<libc::sockaddr_ll>()).expect("a length");
+    for _ in 0..frames {
+        // SAFETY: the frame and the address are valid for their lengths and outlive the call.
+        let _ = unsafe {
+            libc::sendto(
+                std::os::fd::AsRawFd::as_raw_fd(&socket),
+                frame.as_ptr().cast(),
+                frame.len(),
+                0,
+                (&raw const to).cast(),
+                length,
+            )
+        };
+    }
+}
+
+/// How many frames wait unread in `queue`, read and dropped.
+fn waiting(queue: &std::fs::File) -> usize {
+    let fd = std::os::fd::AsRawFd::as_raw_fd(queue);
+    // SAFETY: F_GETFL and F_SETFL take an open descriptor and plain flags.
+    unsafe {
+        let flags = libc::fcntl(fd, libc::F_GETFL);
+        assert!(flags >= 0 && libc::fcntl(fd, libc::F_SETFL, flags | libc::O_NONBLOCK) >= 0);
+    }
+    let mut buffer = [0u8; 256];
+    let mut count = 0;
+    // SAFETY: the buffer is valid for its length and outlives each call.
+    while unsafe { libc::read(fd, buffer.as_mut_ptr().cast(), buffer.len()) } > 0 {
+        count += 1;
+    }
+    count
+}
+
+/// A tap's queue holds as many frames as the tap's queue length says, and no
+/// more: 1,000 set up, 10,000 while a machine is on its way, which is what
+/// lengthening is for. The tap keeps the root the kernel gives it.
+#[test]
+#[ignore = "needs CAP_NET_ADMIN and CAP_BPF: ./check runs it with sudo"]
+fn a_taps_queue_holds_as_many_frames_as_its_length_says() {
+    isolated("holds", |settings| {
+        let mut network = Network::open(settings).expect("the network opens");
+        let name = tap("vx-holds");
+        let index = network
+            .tap(&name, crate::Scope::Cluster, Ipv4Addr::new(10, 1, 2, 3))
+            .expect("the tap");
+        assert_eq!(
+            root_queue(&name),
+            "mq",
+            "the kernel's, for a multi-queue tap"
+        );
+        let machine = system::queue(&name).expect("a queue of the tap, as a vmm opens it");
+        send_out_of(index, 12_000);
+        assert_eq!(waiting(&machine), 1_000, "as the tap is set up");
+        network.lengthen(&name, 10_000).expect("lengthened");
+        send_out_of(index, 12_000);
+        assert_eq!(waiting(&machine), 10_000, "while a machine is on its way");
+    });
+}
+
+/// How many frames each queue of tap `name` holds, as ip shows its qlen.
+fn queue_length(name: &TapName) -> u32 {
+    let shown = std::process::Command::new("ip")
+        .args(["-o", "link", "show", name.as_str()])
+        .output()
+        .expect("ip runs");
+    let shown = String::from_utf8_lossy(&shown.stdout).into_owned();
+    shown
+        .split_whitespace()
+        .skip_while(|word| *word != "qlen")
+        .nth(1)
+        .and_then(|length| length.trim_end_matches('\\').parse().ok())
+        .unwrap_or_else(|| panic!("no qlen: {shown}"))
+}
+
+/// A worker started again under running machines gives the tap of one that
+/// moved here the length a tap has, in place of the one it had on its way,
+/// for life until now. One whose machine is still on its way keeps its
+/// length.
+#[test]
+#[ignore = "needs CAP_NET_ADMIN and CAP_BPF: ./check runs it with sudo"]
+fn a_worker_started_again_frees_what_the_taps_of_its_running_machines_held() {
+    isolated("taken-again", |settings| {
+        let mut network = Network::open(settings.clone()).expect("the network opens");
+        let ran = tap("vx-ran");
+        let moved = tap("vx-moved");
+        let coming = tap("vx-coming");
+        for (n, name) in (1..).zip([&ran, &moved, &coming]) {
+            network
+                .tap(name, crate::Scope::Cluster, Ipv4Addr::new(10, 1, 4, n))
+                .expect("the tap");
+        }
+        network.lengthen(&moved, 10_000).expect("lengthened");
+        network.lengthen(&coming, 10_000).expect("lengthened");
+        // As each machine's vmm holds its tap.
+        let held: Vec<std::fs::File> = [&ran, &moved, &coming]
+            .iter()
+            .map(|name| system::queue(name).expect("a queue of the tap"))
+            .collect();
+        drop(network);
+        let mut network = Network::open(settings).expect("the network opens again");
+        let found = |name: &TapName, n: u8, coming: bool| crate::FoundTap {
+            tap: name.clone(),
+            scope: crate::Scope::Cluster,
+            address: Ipv4Addr::new(10, 1, 4, n),
+            coming,
+        };
+        network.take_the_taps(&[
+            found(&ran, 1, false),
+            found(&moved, 2, false),
+            found(&coming, 3, true),
+        ]);
+        assert_eq!(queue_length(&ran), 1_000);
+        assert_eq!(
+            queue_length(&moved),
+            1_000,
+            "a moved machine's tap, settled"
+        );
+        assert_eq!(
+            queue_length(&coming),
+            10_000,
+            "a coming machine's keeps its length"
+        );
+        for (name, queue, holds) in [(&moved, &held[1], 1_000), (&coming, &held[2], 10_000)] {
+            send_out_of(system::index(name.as_str()).expect("its index"), 12_000);
+            assert_eq!(waiting(queue), holds, "{name}");
+        }
     });
 }
 
