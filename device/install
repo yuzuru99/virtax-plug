@@ -288,6 +288,25 @@ def with_release(text, url, version):
     return None
 
 
+def not_newer(base, targets):
+    """Refuses servers whose Virtax is newer than the `base` this is made on.
+    Virtax's installer goes by the number of the rules alone, in which Plug's
+    thousands hide that the rest is older: control would be changed, and then
+    not start."""
+    for target in targets:
+        said = ssh(target, "for role in control worker ingress; do "
+                           "sudo -n head -n 1 /var/lib/virtax/installed-server-version-$role 2> /dev/null; done")
+        for has in re.findall(r"^\d+\.\d+\.\d+", said.stdout, re.MULTILINE):
+            if numbers(has) > numbers(base):
+                fail(f"{target} has Virtax {has}, and this is Plug for Virtax {base}: nothing was changed. "
+                     f"Look for Plug for {has} at https://github.com/yuzuru99/virtax-plug, "
+                     f"or make it with device/onto {has}")
+
+
+def numbers(version):
+    return [int(part) for part in version.split(".")]
+
+
 def first_plug(spec, state):
     """The first build of Plug, on 0.1.26 alone, kept its devices in another
     form: a cluster that has it comes along, its machines with such a device
@@ -354,7 +373,9 @@ def main():
     if not targets:
         fail(f"{given} names no server to install on")
     with open(os.path.join(HERE, "device/release")) as file:
-        release = Release(file.read().strip())
+        base = file.read().strip()
+    not_newer(base, targets)
+    release = Release(base)
     installer = release.theirs_of(INSTALLER)
     os.chmod(installer, 0o755)
     if os.path.exists(os.path.join(beside, ".virtax-state/api-key")):
