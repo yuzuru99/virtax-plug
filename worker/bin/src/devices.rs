@@ -1,7 +1,8 @@
 //! The programs of this host that serve a device of a machine: each one a
 //! file, `NAME.toml`, which says what the device is and how the program is
-//! run, in the directory of the host's own or in that of the release's. A machine names a program; the cluster places it, and
-//! moves it, only where the worker has the program.
+//! run, in the directory of the host's own or in that of the release's. A
+//! machine names a program; the cluster places it, and moves it, only where
+//! the worker has the program.
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
