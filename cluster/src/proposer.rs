@@ -1112,15 +1112,15 @@ mod endpoint_told_tests;
 /// The change that records what the node `from` says its host has, when it
 /// differs from what `agreed` holds of it: a member's, or a control node's.
 /// Nothing below the eighth rules, nor for a node the cluster does not
-/// know, nor when the node says nothing; no device program below the
-/// fifteenth.
+/// know, nor when the node says nothing; no device program before the
+/// cluster has served devices.
 pub fn has_told(
     agreed: &crate::state::State,
     from: &str,
     has: Option<virtax_machine::proto::Has>,
 ) -> Option<crate::proto::HasSaid> {
     let mut has = has.filter(|_| crate::rules::eighth(agreed))?;
-    crate::apply::architecture::known_by(crate::rules_of(agreed), &mut has);
+    crate::apply::architecture::known_by(agreed, &mut has);
     let known = match agreed
         .table::<crate::state::Members>()
         .get(&String::from(from))

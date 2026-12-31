@@ -16,7 +16,7 @@ pub struct Need {
     pub cpus: u32,
     pub memory: u64,
     pub reach: Reach,
-    /// From the fifteenth rules: the programs that serve the machine's
+    /// Once the cluster has served devices: the programs that serve the machine's
     /// devices, each of which its worker must have.
     pub programs: Vec<String>,
     /// From the eighth rules: what the machine needs of its worker. None

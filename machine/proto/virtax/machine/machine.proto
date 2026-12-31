@@ -34,6 +34,7 @@ message Most {
 }
 
 message Machine {
+  repeated Served served = 500;
   string id = 1;
   uint32 cpus = 5;
   uint64 memory = 6;
@@ -41,7 +42,6 @@ message Machine {
   repeated Block blocks = 2;
   Boot boot = 3;
   repeated Net nets = 4;
-  repeated Served served = 8;
 }
 
 enum Architecture {

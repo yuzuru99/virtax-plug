@@ -389,7 +389,7 @@ fn can_hold(applies: crate::proto::Applies, state: &State) -> Result<(), String>
 
 /// Whether a build that applies `applies` can work on a state at `rules`.
 fn can_follow(applies: crate::proto::Applies, rules: u32) -> Result<(), String> {
-    if applies.from <= rules && rules <= applies.to {
+    if crate::rules::plug::covers(applies, rules) {
         return Ok(());
     }
     Err(format!(
@@ -441,7 +441,7 @@ fn unappliable(
 /// rules older than the agreed ones, is left to the apply, which refuses
 /// the latter as every build does.
 fn past(applies: crate::proto::Applies, to: u32) -> Option<String> {
-    (to > applies.to).then(|| {
+    crate::rules::plug::past(applies, to).then(|| {
         format!(
             "the cluster applies changes by rules {to}, and this node's build applies rules {} to {}: it applies nothing more until it is given a build that can",
             applies.from, applies.to

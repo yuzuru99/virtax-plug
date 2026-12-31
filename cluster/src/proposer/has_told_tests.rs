@@ -64,7 +64,7 @@ fn what_a_node_has_is_told_from_the_eighth_rules_and_only_when_it_differs() {
 }
 
 #[test]
-fn device_programs_are_told_from_the_fifteenth_rules() {
+fn device_programs_are_told_once_the_rules_have_plugs_part() {
     let with = |programs: &[&str]| Has {
         device_programs: programs.iter().map(|program| (*program).into()).collect(),
         ..ARM
@@ -76,7 +76,10 @@ fn device_programs_are_told_from_the_fifteenth_rules() {
         member.has = Some(with(&[]));
     });
     assert_eq!(told(&below), None, "nothing else is new in it");
-    assert_eq!(told(&state(15)), Some(with(&["odd"])));
+    assert_eq!(
+        told(&state(14 + crate::rules::plug::PLUG)),
+        Some(with(&["odd"]))
+    );
 }
 
 #[test]

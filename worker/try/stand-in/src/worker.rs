@@ -409,6 +409,7 @@ impl Worker {
             .orders
             .take(vmm::TakeRequest {
                 machine: Some(machine::Machine {
+                    served: Vec::new(),
                     id: id.0.clone(),
                     cpus: shape.cpus,
                     memory: shape.memory,
@@ -433,6 +434,7 @@ impl Worker {
                     }],
                 }),
                 fittings: Some(vmm::Fittings {
+                    servers: Default::default(),
                     interrupt_controller: virtax_vmm::proto::saved::InterruptController::GicV3
                         .into(),
                     seen: None,

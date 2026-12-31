@@ -1278,7 +1278,7 @@ fn join(state: &mut State, change: proto::JoinNode) -> Applied {
     }
     let applies = change.applies.unwrap_or(proto::Applies { from: 1, to: 1 });
     let agreed = crate::rules_of(state);
-    if !(applies.from <= agreed && agreed <= applies.to) {
+    if !crate::rules::plug::covers(applies, agreed) {
         return Err(proto::CannotFollow {
             applies: Some(applies),
             agreed,
@@ -2481,7 +2481,7 @@ fn set_license(state: &mut State, set: proto::SetLicense) -> Applied {
 /// agreed already changes nothing.
 fn raise_rules(state: &mut State, raise: &proto::RaiseRules) -> Applied {
     let agreed = crate::rules_of(state);
-    if raise.to <= agreed {
+    if raise.to <= agreed || crate::rules::plug::either(raise.to, agreed) != raise.to {
         return Err(malformed("rules newer than the agreed ones"));
     }
     if !crate::rules::all_can(state, raise.to) {
@@ -3280,7 +3280,7 @@ fn placed_device(
                 scope: scope.carried(),
             }))
         }
-        Some(proto::new_device::Kind::Served(served)) if crate::rules::fifteenth(state) => {
+        Some(proto::new_device::Kind::Served(served)) if crate::rules::plug::served(state) => {
             given(&served.by, "the device's program")?;
             if !served_name(&served.name) {
                 return Err(malformed("the device's name"));

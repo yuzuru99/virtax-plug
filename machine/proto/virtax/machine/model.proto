@@ -321,7 +321,9 @@ message NetDevice {
   optional uint32 scope = 6;
 }
 
-// From rules 15: a device a program on the machine's worker serves.
+// A device a program on the machine's worker serves, once the rules have
+// Plug's part (cluster/src/rules/plug.rs). What Plug adds to a message of
+// Virtax's has a number from 500: a release may take the next one.
 message ServedDevice {
   string name = 1;
   // The program, by the name each worker that has it lists it under.
@@ -330,9 +332,9 @@ message ServedDevice {
 
 message Device {
   oneof kind {
+    ServedDevice served = 500;
     BlockDevice block = 1;
     NetDevice net = 2;
-    ServedDevice served = 3;
   }
 }
 
@@ -440,14 +442,15 @@ message Needs {
 // From rules 8: what a node's host has of what a machine can need, key by
 // key, in the shape of Needs.
 message Has {
+  // Once the rules have Plug's part: the device programs the worker has, by
+  // name.
+  repeated string device_programs = 500;
   Architecture architecture = 1;
   // For an arm64 worker that gives a GICv2: every interrupt controller its
   // host's KVM gives a machine. Empty for one that gives a GICv3 alone, as
   // for every arm64 worker of a build before the key, and for an x86-64
   // worker.
   repeated InterruptController interrupt_controllers = 2;
-  // From rules 15: the device programs the worker has, by name.
-  repeated string device_programs = 3;
 }
 
 message FromPoint {
@@ -616,14 +619,14 @@ message NoRoom {
 // From rules 8: one key of a machine's needs a worker does not cover.
 message Lacking {
   oneof key {
+    DeviceProgramLacking device_program = 500;
     ArchitectureLacking architecture = 1;
     InterruptControllerLacking interrupt_controller = 2;
-    DeviceProgramLacking device_program = 3;
   }
 }
 
-// From rules 15: a program that serves a device of the machine, and that the
-// worker does not have.
+// A program that serves a device of the machine, and that the worker does not
+// have.
 message DeviceProgramLacking {
   repeated string has = 1;
   string needs = 2;

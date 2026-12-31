@@ -181,8 +181,8 @@ pub fn covers(has: &Has, needs: Needs) -> Vec<Lacking> {
     }
 }
 
-/// The device programs of `programs` that `has` has not, from the fifteenth
-/// rules: each one a device of the machine is served by.
+/// The device programs of `programs` that `has` has not, once the cluster has
+/// served devices: each one a device of the machine is served by.
 pub fn lacks_programs(has: &Has, programs: &[String]) -> Vec<Lacking> {
     programs
         .iter()
@@ -252,11 +252,11 @@ pub fn machine_needs(
     })
 }
 
-/// Leaves of `has` what `rules` know: a build that applies none after the
-/// fourteenth has no place for the device programs, and would hold another
+/// Leaves of `has` what every build in the cluster of `state` knows: one
+/// without Plug has no place for the device programs, and would hold another
 /// state than one that has.
-pub fn known_by(rules: u32, has: &mut Has) {
-    if !crate::rules::fifteenth_number(rules) {
+pub fn known_by(state: &State, has: &mut Has) {
+    if !crate::rules::plug::served(state) {
         has.device_programs.clear();
     }
 }
@@ -268,7 +268,7 @@ pub fn has_said(state: &mut State, said: proto::HasSaid) -> Applied {
     let Some(mut has) = said.has else {
         return Err(malformed("what the node's host has"));
     };
-    known_by(crate::rules_of(state), &mut has);
+    known_by(state, &mut has);
     if let Ok(member) = super::member_at(state, &said.node) {
         let unsaid = member.held.as_deref() == Some(crate::HAS_UNSAID);
         if member.has.as_ref() != Some(&has) || unsaid {

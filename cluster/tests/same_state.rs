@@ -98,7 +98,7 @@ const NEVER_TAKEN_AT_FIVE: &[&str] = &[
     "virtax.cluster.CertificateJudged.verdict=chain",
     "virtax.cluster.CertificateJudged.verdict=why",
     "virtax.cluster.Change.change=judge_certificates",
-    // From the fifteenth rules.
+    // Once the rules have Plug's part.
     "virtax.cluster.NewDevice.kind=served",
 ];
 

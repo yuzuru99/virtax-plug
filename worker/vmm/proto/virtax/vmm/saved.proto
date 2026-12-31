@@ -113,15 +113,16 @@ message Legacy {
 
 enum Kind {
   BLOCK = 0;
+  SERVED = 500;
   NET = 1;
   VSOCK = 2;
   ASSETS = 3;
   MEMORY = 4;
   BALLOON = 5;
-  SERVED = 6;
 }
 
 message Device {
+  Served served = 500;
   Kind kind = 1;
   string name = 2;
   bytes config = 3;
@@ -134,7 +135,6 @@ message Device {
   // A net's queue pairs its driver carries packets on (VIRTIO_NET_CTRL_MQ_VQ_PAIRS_SET);
   // 0 in a state of a build before, whose nets carried packets on all their pairs.
   uint32 pairs_used = 10;
-  Served served = 11;
 }
 
 // A device a program of the worker's serves, beside what the vmm keeps of

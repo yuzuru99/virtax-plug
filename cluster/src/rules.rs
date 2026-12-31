@@ -36,7 +36,7 @@ pub fn fifth(state: &crate::state::State) -> bool {
 /// [`fifth`] for a number of rules that no state taken in holds yet (a
 /// log's, a header's, a rest's not taken in), 0 read as the first rules.
 pub fn fifth_number(rules: u32) -> bool {
-    rules.max(1) >= fifth::RULES
+    plug::own(rules).max(1) >= fifth::RULES
 }
 
 /// The number of the sixth rules: the cluster's id, its license, and the
@@ -53,7 +53,7 @@ pub fn sixth(state: &crate::state::State) -> bool {
 /// [`sixth`] for a number of rules that no state holds yet (a log made for
 /// those rules).
 pub fn sixth_number(rules: u32) -> bool {
-    rules >= SIXTH
+    plug::own(rules) >= SIXTH
 }
 
 /// The number of the seventh rules: networks connected to a fabric, a
@@ -67,7 +67,7 @@ pub fn seventh(state: &crate::state::State) -> bool {
 
 /// [`seventh`] for a number of rules that no state holds yet.
 pub fn seventh_number(rules: u32) -> bool {
-    rules >= SEVENTH
+    plug::own(rules) >= SEVENTH
 }
 
 /// The number of the eighth rules: hosts of more than one architecture, what
@@ -86,7 +86,7 @@ pub fn eighth(state: &crate::state::State) -> bool {
 
 /// [`eighth`] for a number of rules that no state holds yet.
 pub fn eighth_number(rules: u32) -> bool {
-    rules >= EIGHTH
+    plug::own(rules) >= EIGHTH
 }
 
 /// The number of the ninth rules: a disk or a point pinned, kept whole on
@@ -101,7 +101,7 @@ pub fn ninth(state: &crate::state::State) -> bool {
 
 /// [`ninth`] for a number of rules that no state holds yet.
 pub fn ninth_number(rules: u32) -> bool {
-    rules >= NINTH
+    plug::own(rules) >= NINTH
 }
 
 /// The number of the tenth rules: a disk not written to since it was last
@@ -117,7 +117,7 @@ pub fn tenth(state: &crate::state::State) -> bool {
 
 /// [`tenth`] for a number of rules that no state holds yet.
 pub fn tenth_number(rules: u32) -> bool {
-    rules >= TENTH
+    plug::own(rules) >= TENTH
 }
 
 /// The number of the eleventh rules: what the record does at the change
@@ -136,7 +136,7 @@ pub fn eleventh(state: &crate::state::State) -> bool {
 
 /// [`eleventh`] for a number of rules that no state holds yet.
 pub fn eleventh_number(rules: u32) -> bool {
-    rules >= ELEVENTH
+    plug::own(rules) >= ELEVENTH
 }
 
 /// The number of the twelfth rules: a worker's word that its local store
@@ -152,7 +152,7 @@ pub fn twelfth(state: &crate::state::State) -> bool {
 
 /// [`twelfth`] for a number of rules that no state holds yet.
 pub fn twelfth_number(rules: u32) -> bool {
-    rules >= TWELFTH
+    plug::own(rules) >= TWELFTH
 }
 
 /// The number of the thirteenth rules: a worker's word that a machine's run
@@ -178,7 +178,7 @@ pub fn thirteenth(state: &crate::state::State) -> bool {
 
 /// [`thirteenth`] for a number of rules that no state holds yet.
 pub fn thirteenth_number(rules: u32) -> bool {
-    rules >= THIRTEENTH
+    plug::own(rules) >= THIRTEENTH
 }
 
 /// The number of the rules from which a disk in doubt is put to no new use:
@@ -197,7 +197,7 @@ pub fn doubt_held(state: &crate::state::State) -> bool {
 
 /// [`doubt_held`] for a number of rules that no state holds yet.
 pub fn doubt_held_number(rules: u32) -> bool {
-    rules >= DOUBT_HELD
+    plug::own(rules) >= DOUBT_HELD
 }
 
 /// The number of the fourteenth rules: a draining worker is drained only
@@ -239,28 +239,13 @@ pub fn fourteenth(state: &crate::state::State) -> bool {
 
 /// [`fourteenth`] for a number of rules that no state holds yet.
 pub fn fourteenth_number(rules: u32) -> bool {
-    rules >= FOURTEENTH
-}
-
-/// The number of the fifteenth rules: a machine may have a device that a
-/// program on its worker serves, and is placed and moved only where its
-/// worker has the program. The raise to them repairs nothing.
-pub const FIFTEENTH: u32 = 15;
-
-/// Whether `state` applies changes by the fifteenth rules or newer.
-pub fn fifteenth(state: &crate::state::State) -> bool {
-    fifteenth_number(crate::rules_of(state))
-}
-
-/// [`fifteenth`] for a number of rules that no state holds yet.
-pub fn fifteenth_number(rules: u32) -> bool {
-    rules >= FIFTEENTH
+    plug::own(rules) >= FOURTEENTH
 }
 
 /// Whether a node whose build said `applies` can apply `rules`: one that
 /// said nothing cannot.
 pub fn can(applies: Option<Applies>, rules: u32) -> bool {
-    applies.is_some_and(|applies| applies.from <= rules && rules <= applies.to)
+    applies.is_some_and(|applies| plug::covers(applies, rules))
 }
 
 /// What every node has said its build applies, by name, as the state has
@@ -309,7 +294,7 @@ pub fn raise(state: &State, controls: &[String]) -> Option<Raise> {
     let to = nodes
         .iter()
         .filter_map(|(_, applies)| applies.map(|applies| applies.to))
-        .max()?;
+        .reduce(plug::either)?;
     if to <= crate::rules_of(state) {
         return None;
     }
@@ -335,8 +320,8 @@ pub fn raisable(state: &State, controls: &[String]) -> Option<u32> {
     let newest = nodes
         .iter()
         .map(|(_, applies)| applies.map(|applies| applies.to))
-        .min()??
-        .min(crate::APPLIES.to);
+        .reduce(|one, other| Some(plug::both(one?, other?)))??;
+    let newest = plug::both(newest, crate::APPLIES.to);
     (newest > agreed
         && nodes.iter().all(|(_, applies)| can(*applies, newest))
         && all_can(state, newest))
@@ -351,6 +336,7 @@ pub fn all_can(state: &State, rules: u32) -> bool {
 }
 
 pub mod fifth;
+pub mod plug;
 
 #[cfg(test)]
 mod tests;

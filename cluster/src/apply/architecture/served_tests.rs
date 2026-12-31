@@ -1,7 +1,11 @@
-//! A device a program on the worker serves, from the fifteenth rules: its
-//! machine goes only where the program is.
+//! A device a program on the worker serves, once the rules have Plug's part:
+//! its machine goes only where the program is.
 
 use super::*;
+use crate::rules::plug::{PLUG, own};
+
+/// The newest of Virtax's own rules this build applies, with Plug's part.
+const PLUGGED: u32 = crate::APPLIES.to;
 
 /// A worker that has these device programs.
 fn worker_with(state: &mut State, name: &str, programs: &[&str]) {
@@ -87,18 +91,18 @@ fn programs(lacks: &[Lacking]) -> Vec<String> {
 }
 
 #[test]
-fn below_the_fifteenth_no_machine_has_a_served_device() {
-    let mut state = at(14);
+fn without_plugs_part_no_machine_has_a_served_device() {
+    let mut state = at(own(PLUGGED));
     worker_with(&mut state, "w-1", &["odd"]);
     refused(&made(&mut state, "m-1", vec![served("disk", "odd")], ""));
-    let mut state = at(15);
+    let mut state = at(PLUGGED);
     worker_with(&mut state, "w-1", &["odd"]);
     done::<proto::Placed>(&made(&mut state, "m-1", vec![served("disk", "odd")], ""));
 }
 
 #[test]
 fn a_served_device_has_a_name_that_is_no_path() {
-    let mut state = at(15);
+    let mut state = at(PLUGGED);
     worker_with(&mut state, "w-1", &["odd"]);
     let long = "a".repeat(64);
     for (number, name) in ["", ".", "..", "../../storage/link", "a/b", "a b", &long]
@@ -118,8 +122,8 @@ fn a_served_device_has_a_name_that_is_no_path() {
 }
 
 #[test]
-fn below_the_fifteenth_the_state_has_no_device_program() {
-    for (rules, kept) in [(14, 0), (15, 1)] {
+fn without_plugs_part_the_state_has_no_device_program() {
+    for (rules, kept) in [(14, 0), (own(PLUGGED), 0), (14 + PLUG, 1), (PLUGGED, 1)] {
         let mut state = at(rules);
         worker_with(&mut state, "w-1", &["odd"]);
         let members = state.table::<crate::state::Members>();
@@ -130,7 +134,7 @@ fn below_the_fifteenth_the_state_has_no_device_program() {
 
 #[test]
 fn a_machine_is_placed_where_every_program_of_its_devices_is() {
-    let mut state = at(15);
+    let mut state = at(PLUGGED);
     worker_with(&mut state, "w-none", &[]);
     worker_with(&mut state, "w-one", &["odd"]);
     worker_with(&mut state, "w-both", &["even", "odd"]);
@@ -156,7 +160,7 @@ fn a_machine_is_placed_where_every_program_of_its_devices_is() {
 
 #[test]
 fn a_machine_moves_only_to_a_worker_that_has_its_programs() {
-    let mut state = at(15);
+    let mut state = at(PLUGGED);
     worker_with(&mut state, "w-1", &["odd"]);
     worker_with(&mut state, "w-2", &[]);
     worker_with(&mut state, "w-3", &["odd"]);
@@ -175,7 +179,7 @@ fn a_machine_moves_only_to_a_worker_that_has_its_programs() {
 
 #[test]
 fn a_running_machine_is_given_a_served_device_only_where_its_program_is() {
-    let mut state = at(15);
+    let mut state = at(PLUGGED);
     worker_with(&mut state, "w-1", &["odd"]);
     done::<proto::Placed>(&made(&mut state, "m-1", Vec::new(), ""));
     runs(&mut state, "m-1", "w-1");

@@ -2730,7 +2730,9 @@ impl Cluster for Real {
     }
 
     fn rules(&self) -> u32 {
-        virtax_cluster::rules_of(&self.cluster.repository().agreed().1)
+        virtax_cluster::rules::plug::own(virtax_cluster::rules_of(
+            &self.cluster.repository().agreed().1,
+        ))
     }
 
     fn refers_to(&self, layer: &AnyLayer) -> bool {

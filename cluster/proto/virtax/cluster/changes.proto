@@ -210,10 +210,10 @@ message SetNames {
 
 message NewDevice {
   oneof kind {
+    // Once the rules have Plug's part (cluster/src/rules/plug.rs).
+    virtax.machine.ServedDevice served = 500;
     virtax.machine.BlockDevice block = 1;
     NewNet net = 2;
-    // From rules 15.
-    virtax.machine.ServedDevice served = 3;
   }
 }
 

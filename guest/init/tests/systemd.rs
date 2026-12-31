@@ -258,6 +258,7 @@ async fn a_system_manager_runs_as_the_command() {
     let library = wanted("VIRTAX_TRY_LIBRARY");
     vmm.take(TakeRequest {
         machine: Some(machine::Machine {
+            served: Vec::new(),
             id: "virtax-inside-systemd".into(),
             cpus: 2,
             memory,
@@ -273,6 +274,7 @@ async fn a_system_manager_runs_as_the_command() {
             nets: Vec::new(),
         }),
         fittings: Some(Fittings {
+            servers: Default::default(),
             interrupt_controller: virtax_vmm::proto::saved::InterruptController::GicV3.into(),
             seen: None,
             boot: Some(fittings::Boot::Kernel(KernelBoot {
