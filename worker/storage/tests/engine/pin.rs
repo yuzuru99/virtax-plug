@@ -760,6 +760,10 @@ fn a_copy_gone_when_a_bring_looks_for_it_is_not_made_again_empty() {
     assert!(!copy.exists(), "no empty copy is made in its place");
 }
 
+/// The bytes a fetched chunk's record of being kept takes in a layer's `have`
+/// file.
+const HAVE_RECORD: u64 = 16;
+
 #[test]
 fn a_pins_fetch_stops_short_of_making_room_from_what_a_machine_reads() {
     let place = Place::small();
@@ -772,22 +776,17 @@ fn a_pins_fetch_stops_short_of_making_room_from_what_a_machine_reads() {
     let disk = engine.warm(&VolumeName::from("v")).expect("warm");
     model.check(&disk);
     // What the machine read is kept on the disk after it is read, the
-    // keeper writing on behind the reads: measured once it holds still.
+    // keeper writing on behind the reads: measured once every chunk the
+    // reads fetched is recorded kept. Its size holding still a while is no
+    // sign of that: under load the keeper can pause longer than any while.
     let layers = place.dir.path().join("worker-1").join("layers");
-    let by = Instant::now() + Duration::from_secs(30);
-    let mut cache = on_disk(&layers);
-    loop {
-        thread::sleep(Duration::from_millis(500));
-        let now = on_disk(&layers);
-        if now == cache {
-            break;
-        }
-        assert!(
-            Instant::now() < by,
-            "what the machine read is kept, at last"
-        );
-        cache = now;
-    }
+    let fetched: u64 = disk.chunks().iter().map(|chunks| chunks.fetched).sum();
+    let have = layers.join("v-0").join("have");
+    let kept = || std::fs::metadata(&have).map_or(0, |have| have.len()) / HAVE_RECORD;
+    until("every chunk the reads fetched is kept", || {
+        kept() >= fetched
+    });
+    let cache = on_disk(&layers);
     assert!(cache > 0, "what the machine read is kept");
     // Room above the line under which the disk is tight, less than a step
     // of the copy: the room keeper has nothing to make.
@@ -1278,23 +1277,37 @@ fn a_pinned_state_whose_copy_reads_wrong_is_whole_only_once_fetched_again() {
 fn assets_said_to_reach_past_the_end_of_a_stream_are_refused_as_damaged() {
     let place = Place::small();
     let _ = state_kept(&place);
-    let pool = place.pool_snapshot();
-    let header = pool
-        .windows(4)
-        .position(|window| window == b"VXSV")
+    // The state's header, by the places the record holds for it: its first
+    // block after each segment's own header, read through the pool (a file's
+    // offset and a bucket's alike).
+    let held: Vec<u64> = {
+        let state = place.record.state.lock().expect("record");
+        state
+            .segments
+            .iter()
+            .filter(|segment| segment.layer() == Some(&AnyLayer::State(point())))
+            .map(|segment| segment.at)
+            .collect()
+    };
+    let headers: Vec<(u64, Vec<u8>)> = held
+        .into_iter()
+        .filter_map(|at| {
+            let mut block = vec![0; 4096];
+            place.pool_read(at + 4096, &mut block);
+            block.starts_with(b"VXSV").then_some((at + 4096, block))
+        })
+        .collect();
+    assert_eq!(headers.len(), 1, "one header");
+    let (header, block) = headers
+        .into_iter()
+        .next()
         .expect("the state's header in the pool");
-    assert!(
-        pool[header + 4..]
-            .windows(4)
-            .all(|window| window != b"VXSV"),
-        "one header"
-    );
     // As a writer of the pool would: the block sealed again over the change.
-    let mut block = pool[header..header + 4096].to_vec();
+    let mut block = block;
     block[32..40].copy_from_slice(&(u64::MAX - 4096).to_le_bytes());
     let sum = crc32c::crc32c(&block[..4092]);
     block[4092..].copy_from_slice(&sum.to_le_bytes());
-    place.pool_write(header as u64, &block);
+    place.pool_write(header, &block);
     let engine = place.worker("worker-1");
     let refused = engine
         .fetch_state_seeing(&point(), true)

@@ -128,7 +128,7 @@ protox = "0.10"
 pty-process = { version = "0.5", features = ["async"] }
 rcgen = "0.14"
 russh = { version = "0.65", default-features = false, features = ["flate2", "ring", "rsa"] }
-russh-sftp = "4"
+russh-sftp = { version = "4", features = ["raw-string"] }
 rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
 reqwest = { version = "0.13", default-features = false, features = ["json", "form", "rustls-no-provider"] }
 serde = { version = "1", features = ["derive"] }

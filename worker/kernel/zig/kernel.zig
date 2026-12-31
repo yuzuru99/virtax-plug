@@ -27,6 +27,10 @@ pub const parallel = struct {
     pub const run = virtax_parallel;
 };
 
+extern fn virtax_random() u64;
+/// A random 64 bits, from the kernel's generator.
+pub const random = virtax_random;
+
 pub const heap = struct {
     extern fn virtax_alloc(size: usize) ?*anyopaque;
     extern fn virtax_free(pointer: ?*anyopaque) void;
@@ -161,12 +165,14 @@ pub const file = struct {
     extern fn virtax_file_page(from: *File, index: u64, into: *Page) c_int;
     extern fn virtax_file_data(of: *File, from: u64, data: *u64, hole: *u64) c_int;
     extern fn virtax_file_open_away(path: [*:0]const u8, size: *u64) ?*File;
+    extern fn virtax_file_in_memory(which: *File) bool;
     extern fn virtax_file_write_at(to: *File, index: u64, page: *Page) c_int;
     extern fn virtax_file_read_at(from: *File, index: u64, page: *Page) c_int;
     extern fn virtax_file_read_run(from: *File, first: u64, pages: [*]*Page, count: u32) c_int;
     extern fn virtax_file_write_run(to: *File, first: u64, pages: [*]*Page, count: u32) c_int;
     extern fn virtax_file_start(of: *File, first: u64, last: u64) c_int;
-    extern fn virtax_file_finish(of: *File, first: u64, last: u64) c_int;
+    extern fn virtax_file_finish(of: *File, first: u64, last: u64) void;
+    extern fn virtax_file_written_back(of: *File) c_int;
     extern fn virtax_file_open_direct(path: [*:0]const u8) ?*File;
     extern fn virtax_file_tidy(of: *File, listed: u64) void;
     extern fn virtax_file_cached(of: *File) u64;
@@ -175,6 +181,7 @@ pub const file = struct {
     pub const readPage = virtax_file_page;
     pub const data = virtax_file_data;
     pub const openAway = virtax_file_open_away;
+    pub const inMemory = virtax_file_in_memory;
     pub const writeAt = virtax_file_write_at;
     pub const readAt = virtax_file_read_at;
     pub const readRun = virtax_file_read_run;
@@ -182,6 +189,7 @@ pub const file = struct {
     pub const run_pages = 64;
     pub const start = virtax_file_start;
     pub const finish = virtax_file_finish;
+    pub const writtenBack = virtax_file_written_back;
     pub const openDirect = virtax_file_open_direct;
     pub const tidy = virtax_file_tidy;
     pub const cached = virtax_file_cached;
@@ -218,6 +226,11 @@ pub const fault = struct {
 /// The module's test hooks (VIRTAX_MODULE_TEST_HOOKS): each answers as a
 /// module without them would, unless a test set it.
 pub const hooks = struct {
+    extern fn virtax_names_as_loaded_anew() u64;
+    /// For the module's tests only (as_loaded_anew): N, the next region is
+    /// named as the N-th of a module loaded anew; 0, as ever. A module built
+    /// without the hooks has an inline function answering 0 here (c/hooks.h).
+    pub const asLoadedAnew = virtax_names_as_loaded_anew;
     extern fn virtax_refuse_runs_buffer() bool;
     pub const refuseRunsBuffer = virtax_refuse_runs_buffer;
     extern fn virtax_hold_written_taken() void;
@@ -272,7 +285,7 @@ pub const away = struct {
     extern fn virtax_fail_writeback() bool;
     extern fn virtax_fail_read() bool;
     extern fn virtax_hold_writeback() void;
-    extern fn virtax_away_report_failed(failure: c_int, pages: u64, restored: u64) void;
+    extern fn virtax_away_report_failed(failure: c_int, pages: u64, restored: u64, with_next: bool) void;
     pub const keptAdd = virtax_kept_add;
     pub const keptGet = virtax_kept_get;
     pub const keptTake = virtax_kept_take;

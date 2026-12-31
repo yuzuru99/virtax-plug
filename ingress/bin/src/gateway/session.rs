@@ -143,13 +143,10 @@ impl Asking {
                 None
             }
             ChannelMsg::RequestShell { .. } => Some(Asked::Shell),
-            ChannelMsg::Exec { command, .. } => {
-                let command = String::from_utf8_lossy(&command).into_owned();
-                Some(match scp::parse(&command) {
-                    Some(scp) => Asked::Scp(scp),
-                    None => Asked::Command(command),
-                })
-            }
+            ChannelMsg::Exec { command, .. } => Some(match scp::parse(&command) {
+                Some(scp) => Asked::Scp(scp),
+                None => Asked::Command(String::from_utf8_lossy(&command).into_owned()),
+            }),
             ChannelMsg::RequestSubsystem { name, .. } => {
                 Subsystem::parse(&name).map(Asked::Subsystem)
             }

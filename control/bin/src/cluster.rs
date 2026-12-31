@@ -170,6 +170,47 @@ fn gives_said(member: &mut Member) {
 
 type Stream_<T> = Pin<Box<dyn Stream<Item = Result<T, Status>> + Send>>;
 
+/// The name among `others` whose raft id, as `id_of` makes it, is `named`'s
+/// though the names differ.
+fn id_shared(
+    named: &str,
+    others: impl Iterator<Item = String>,
+    id_of: impl Fn(&str) -> u64,
+) -> Option<String> {
+    let id = id_of(named);
+    others
+        .filter(|other| other != named)
+        .find(|other| id_of(other) == id)
+}
+
+#[cfg(test)]
+mod id_shared_tests {
+    use super::id_shared;
+
+    /// A name whose id another name already has is found, whatever its
+    /// own; the same name again is no other, and an id of its own none.
+    #[test]
+    fn a_name_whose_raft_id_another_has_is_found() {
+        let id_of = |name: &str| match name {
+            "w-live" | "w-made-up" => 7,
+            "ctl-0" => 1,
+            "w-other" => 2,
+            _ => 3,
+        };
+        let others = || ["ctl-0", "w-live", "w-other"].into_iter().map(String::from);
+        assert_eq!(
+            id_shared("w-made-up", others(), id_of),
+            Some(String::from("w-live"))
+        );
+        assert_eq!(
+            id_shared("w-live", others(), id_of),
+            None,
+            "the same name again"
+        );
+        assert_eq!(id_shared("w-new", others(), id_of), None);
+    }
+}
+
 #[tonic::async_trait]
 impl Service for Api {
     async fn join(&self, request: Request<JoinRequest>) -> Result<Response<Member>, Status> {
@@ -188,6 +229,31 @@ impl Service for Api {
             .controls()
             .iter()
             .any(|control| control.name.as_str() == named)
+        {
+            return Err(failure::of_refusal(
+                virtax_cluster::proto::NodeNameTaken { node: named }.into(),
+            ));
+        }
+        // A node's raft id is a hash of its name, which a made-up name can be
+        // given: a name whose id is another member's or a control node's is
+        // refused as that name would be, before anything is proposed.
+        let state = self.state();
+        let others = self
+            .cluster
+            .controls()
+            .iter()
+            .map(|control| control.name.to_string())
+            .chain(
+                state
+                    .table::<virtax_cluster::state::Members>()
+                    .in_order()
+                    .filter_map(|member| virtax_cluster::state::members::member_name(member))
+                    .map(String::from),
+            );
+        if id_shared(&named, others, |name| {
+            virtax_cluster::raft::id(&NodeName::from(name.to_owned()))
+        })
+        .is_some()
         {
             return Err(failure::of_refusal(
                 virtax_cluster::proto::NodeNameTaken { node: named }.into(),

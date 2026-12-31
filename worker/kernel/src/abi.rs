@@ -18,6 +18,7 @@ pub const REGION_IN_USE: u32 = 7;
 pub const LAYER_INCOMPLETE: u32 = 8;
 pub const NOT_TOGETHER: u32 = 9;
 pub const NO_ROOM: u32 = 10;
+pub const IN_MEMORY: u32 = 11;
 
 pub const PROVIDED: u32 = 0;
 pub const SHARED: u32 = 1;

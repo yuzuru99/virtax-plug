@@ -92,6 +92,11 @@ pub struct Shared {
     /// No checkpoint's turn runs on its own while set: a test runs one when
     /// it chooses (`Engine::checkpoint_turn`).
     pub checkpoints_held: AtomicBool,
+    /// Set by a test: the newest checkpoint is not copied into the other
+    /// slot, as when that write is refused or fails, so the older slot stays
+    /// a checkpoint behind.
+    #[cfg(feature = "testing")]
+    pub copies_held: AtomicBool,
     /// Set by a test: the worker's room is not looked at, so no live layer
     /// learns from a look that the pool is short.
     pub looks_held: AtomicBool,
@@ -106,6 +111,9 @@ pub struct Shared {
     /// Told when a layer here can go on no more ([`Shared::lost`]): the
     /// engine refuses the volumes it serves it in and says why.
     pub lost_hook: std::sync::OnceLock<LostHook>,
+    /// Set by a test: a layer lost here is told by nothing but a drop.
+    #[cfg(feature = "testing")]
+    pub losses_untold: AtomicBool,
     /// What runs between an order's first look at the store's marks and its
     /// second, for a test that has a KnownStore come between them.
     #[cfg(feature = "testing")]
@@ -180,12 +188,16 @@ impl Shared {
             empty_said: Mutex::new(std::collections::BTreeSet::new()),
             cleaning_held: AtomicBool::new(false),
             checkpoints_held: AtomicBool::new(false),
+            #[cfg(feature = "testing")]
+            copies_held: AtomicBool::new(false),
             looks_held: AtomicBool::new(false),
             give_back_held: AtomicBool::new(false),
             room_asks_held: AtomicBool::new(false),
             droppable: writer.droppable,
             identity: std::sync::OnceLock::new(),
             lost_hook: std::sync::OnceLock::new(),
+            #[cfg(feature = "testing")]
+            losses_untold: AtomicBool::new(false),
             given_back_later: Mutex::new(Vec::new()),
             kept_waits_most_ms: AtomicU64::new(KEPT_WAITS_MOST.as_millis() as u64),
             #[cfg(feature = "testing")]

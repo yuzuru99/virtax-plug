@@ -334,6 +334,10 @@ pub(super) struct Handed {
     /// The taps worker-0 made and has, once the move ended, and how many it
     /// made in all.
     pub(super) taps: (Vec<String>, usize),
+    /// For a machine whose name ends `-moved-again`, moved to worker-1 a
+    /// second time once the first move ended: worker-0's vmms' pauses and
+    /// worker-1's expects before it, and how long it took to end.
+    pub(super) twice: Option<(usize, usize, Duration)>,
 }
 
 /// What worker-0 kept of a machine that moved and was not run.
@@ -743,6 +747,39 @@ pub(super) async fn hand_over_shaped(
     .await
     .expect("the move ends");
     let took = asked_to_move.elapsed();
+    let mut twice = None;
+    if name.ends_with("-moved-again") {
+        let pauses_before: usize = processes
+            .running
+            .lock()
+            .unwrap()
+            .values()
+            .map(|(_, vmm)| vmm.0.lock().unwrap().pauses)
+            .sum();
+        let expects_before = expected.lock().unwrap().len();
+        local
+            .change(|state| {
+                if let Some(m) = state.machines.get_mut(&MachineId::from(name)) {
+                    m.moving = Some("worker-1".into());
+                }
+            })
+            .unwrap();
+        let again = Instant::now();
+        tokio::time::timeout(Duration::from_secs(10), async {
+            loop {
+                let state = local.state();
+                let machine = &state.machines[&MachineId::from(name)];
+                if machine.on == Some(ends_on.into()) && machine.moving.is_none() {
+                    break;
+                }
+                drop(state);
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .expect("the second move ends");
+        twice = Some((pauses_before, expects_before, again.elapsed()));
+    }
     if name.contains("early-hibernated") {
         local
             .change(|state| {
@@ -1025,6 +1062,7 @@ pub(super) async fn hand_over_shaped(
                 .taps_made
                 .load(std::sync::atomic::Ordering::Relaxed),
         ),
+        twice,
     }
 }
 

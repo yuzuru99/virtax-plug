@@ -190,6 +190,11 @@ pub struct Region {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Taken {
+    /// The machine it was taken of, as the cluster's record names it: the
+    /// machine a point carried by another's taking lists the memory of. None
+    /// where the record does not say.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub of: Option<MachineId>,
     pub on: NodeName,
     pub state: Saved,
     pub memory: Vec<Region>,
@@ -1517,7 +1522,15 @@ impl State {
                 found.wanted = Phase::Stopped;
                 Ok(())
             }
-            Change::Taken { point, taken, .. } => self.taken(point, taken),
+            Change::Taken {
+                point,
+                taken,
+                machine,
+            } => {
+                let mut taken = taken.clone();
+                taken.of.get_or_insert_with(|| machine.clone());
+                self.taken(point, &taken)
+            }
             Change::Kept { point, .. }
             | Change::Whole {
                 layer: AnyLayer::State(point),
@@ -2695,6 +2708,7 @@ mod tests {
             })
             .unwrap();
         let taken = Taken {
+            of: None,
             on: node(),
             state: Saved(vec![1, 2, 255]),
             memory: vec![Region {
@@ -2855,6 +2869,7 @@ mod tests {
                 point: "m.sleep".into(),
                 machine: "m".into(),
                 taken: Taken {
+                    of: None,
                     on: node(),
                     state: Saved(Vec::new()),
                     memory: Vec::new(),

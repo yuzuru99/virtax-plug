@@ -101,10 +101,24 @@ struct page *virtax_kept_get(u64 slot)
 	return page;
 }
 
-void virtax_away_report_failed(int failure, u64 pages, u64 restored)
+#ifdef VIRTAX_TEST_HOOKS
+/*
+ * For the module's tests: how many batches were told as failed, each failure
+ * once. Written under the module's lock, which every batch's finish holds.
+ */
+static ulong failed_batches;
+module_param(failed_batches, ulong, 0400);
+MODULE_PARM_DESC(failed_batches, "for tests: how many batches' write-backs were told as failed");
+#endif
+
+void virtax_away_report_failed(int failure, u64 pages, u64 restored, bool with_next)
 {
-	pr_err_ratelimited("virtax_host: writing %llu pages to the put-away file failed (%d): %llu put back in memory, nothing lost; putting away rests a second\n",
-			   pages, failure, restored);
+#ifdef VIRTAX_TEST_HOOKS
+	WRITE_ONCE(failed_batches, failed_batches + 1);
+#endif
+	pr_err_ratelimited("virtax_host: writing %llu pages to the put-away file failed (%d): %llu put back in memory, nothing lost%s; putting away rests a second\n",
+			   pages, failure, restored,
+			   with_next ? ", and the next batch's, written to the file before the failure was known, is put back with it" : "");
 }
 
 /* Copies the slot's kept page into `into`; false when none is kept. */

@@ -884,6 +884,9 @@ impl<C: Cluster, P: Processes> Hand<C, P> {
         );
         let peers = self.move_clients(peer, to);
         self.keep_move_peer(id, peers.clone());
+        self.its_regions_listed(id).context(
+            "the host module does not say its regions are the machine's, so none is read",
+        )?;
         let held = lock(&self.held)
             .0
             .get(id)

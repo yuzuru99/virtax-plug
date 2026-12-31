@@ -3766,6 +3766,25 @@ impl Through for Limited {
 
 through!(Limited);
 
+/// The pool the environment names, from this host: sixteen paths from its
+/// first address. A variable not set fails the test in words naming it.
+fn pool_target(host_id: &str) -> virtax_pool::Target {
+    let var = |name: &str| std::env::var(name).unwrap_or_else(|_| panic!("{name} is not set"));
+    let first: std::net::Ipv4Addr = var("VIRTAX_TRY_POOL_ADDR")
+        .parse()
+        .expect("VIRTAX_TRY_POOL_ADDR is an IPv4 address");
+    virtax_pool::Target {
+        paths: (0..16)
+            .map(|i| {
+                std::net::SocketAddr::from((std::net::Ipv4Addr::from(u32::from(first) + i), 4420))
+            })
+            .collect(),
+        subsystem: var("VIRTAX_TRY_POOL_SUBSYSTEM"),
+        host_nqn: var("VIRTAX_TRY_POOL_HOST_NQN"),
+        host_id: uuid(host_id),
+    }
+}
+
 #[test]
 #[ignore = "needs the pool: run by worker/storage/try/engine-on-worker"]
 fn on_the_pool() {
@@ -3779,17 +3798,10 @@ fn on_the_pool() {
         .expect("a clock")
         .as_secs();
     let gib = 1u64 << 30;
-    let target = virtax_pool::Target {
-        paths: (180..196)
-            .map(|last| std::net::SocketAddr::from(([10, 248, 213, last], 4420)))
-            .collect(),
-        subsystem: "nqn.2024-08.com.vastdata:67d8742a-30d3-5c08-80df-405e43fae9a3:storage-test-32715:storage-test-32715-block".to_owned(),
-        host_nqn: "nqn.2014-08.sh.latitude:id:sv-ogXka9ZxM0JdB".to_owned(),
-        host_id: uuid(&host_id),
-    };
+    let target = pool_target(&host_id);
     let volume = virtax_pool::PoolVolume::connect(&virtax_pool::Config {
         target,
-        nguid: uuid("91cfa70d-b9f2-45d5-8c87-26d8c80e4e54"),
+        nguid: uuid(&std::env::var("VIRTAX_TRY_POOL_NGUID").expect("VIRTAX_TRY_POOL_NGUID")),
         connections: 8,
         timeout: Duration::from_secs(10),
     })
@@ -4068,15 +4080,8 @@ fn bring_on_the_pool() {
         .and_then(|count| count.parse().ok())
         .unwrap_or(8);
     let volume = virtax_pool::PoolVolume::connect(&virtax_pool::Config {
-        target: virtax_pool::Target {
-            paths: (180..196)
-                .map(|last| std::net::SocketAddr::from(([10, 248, 213, last], 4420)))
-                .collect(),
-            subsystem: "nqn.2024-08.com.vastdata:67d8742a-30d3-5c08-80df-405e43fae9a3:storage-test-32715:storage-test-32715-block".to_owned(),
-            host_nqn: "nqn.2014-08.sh.latitude:id:sv-ogXka9ZxM0JdB".to_owned(),
-            host_id: uuid(&host_id),
-        },
-        nguid: uuid("91cfa70d-b9f2-45d5-8c87-26d8c80e4e54"),
+        target: pool_target(&host_id),
+        nguid: uuid(&std::env::var("VIRTAX_TRY_POOL_NGUID").expect("VIRTAX_TRY_POOL_NGUID")),
         connections,
         timeout: Duration::from_secs(10),
     })
@@ -7957,7 +7962,32 @@ fn a_push_settles_at_what_was_written_when_it_was_told_whatever_comes_after() {
     // From here the pool takes none of the machine's later writes, as a pool
     // slower than the machine never catches up with them: whatever pool it
     // is, and however loaded the machine, the log is never all in it.
-    gated.hold();
+    // Held only once a write of the machine's lies past what the pool has:
+    // a hold that came as the push had caught up, with the machine's next
+    // write waiting to place a segment whose header the hold holds too,
+    // would leave nothing unpushed, rightly settled.
+    let since = Instant::now();
+    loop {
+        gated.hold();
+        let held = Instant::now();
+        while held.elapsed() < Duration::from_millis(500) {
+            let now = stats(&engine, "v-0");
+            if now.end > now.pushed {
+                break;
+            }
+            thread::sleep(Duration::from_millis(10));
+        }
+        let now = stats(&engine, "v-0");
+        if now.end > now.pushed {
+            break;
+        }
+        assert!(
+            since.elapsed() < Duration::from_secs(20),
+            "a write of the machine's lies past the pool's within 20 s: {now:?}"
+        );
+        gated.let_go();
+        thread::sleep(Duration::from_millis(20));
+    }
     assert!(
         !engine.settle(Duration::from_secs(2)),
         "the machine's later writes keep the log from being all in the pool"
@@ -8353,6 +8383,11 @@ fn a_checkpoint_slot_read_whole_twice_with_one_sequence_is_refused_naming_both()
     let mut model = Model::new(8 * MIB);
     {
         let engine = place.worker("worker-0");
+        // Only this test's own second place is in play: a copy of the newest
+        // checkpoint into the other slot, landing as it settles, would bring
+        // a newer one into this slot after it, which then reads whole with
+        // the higher sequence and is rightly taken.
+        engine.hold_copies(true);
         let disk = engine.warm(&volume).expect("warm");
         written_through_checkpoints(&engine, &mut model, &disk, 2, 10);
         engine
@@ -8514,6 +8549,78 @@ fn an_open_refused_for_a_segment_with_no_place_leaves_the_disk_as_it_was(place: 
     assert!(
         !layers.join("%held").join("v-0").exists(),
         "the copy is not left aside"
+    );
+    let _ = engine.stop();
+}
+
+/// The same refused open whose removal of what it made fails, as one that
+/// something writes into while it is removed fails: the open is refused for
+/// what it lacks all the same, this worker's copy is back where it was, and
+/// the next open is refused for the same, never for a copy left aside.
+#[test]
+fn an_open_refused_whose_removal_fails_puts_the_copy_back() {
+    let place = Place::small();
+    let (_, lost, _) = written_then_left(&place);
+    record_at(&place, &lost, Use::Free);
+    let layers = place.dir.path().join("worker-0").join("layers");
+    let copy = layers.join("v-0");
+    std::fs::create_dir_all(&copy).expect("a copy made");
+    std::fs::write(copy.join("mine"), b"this worker's").expect("the copy's file");
+    virtax_storage::engine::removals_fail_under(&layers, true);
+    let engine = place.worker("worker-0");
+    engine.asking_again_at_most(Duration::from_secs(1));
+    for open in ["the first open", "the next open"] {
+        match engine.warm(&VolumeName::from("v")) {
+            Err(EngineError::Unplaced { layer, segments }) => {
+                assert_eq!(layer, LayerName::from("v-0"));
+                assert_eq!(segments, vec![0], "the segment is named ({open})");
+            }
+            Ok(_) => panic!("the layer was opened ({open})"),
+            Err(other) => panic!("refused, but not for what it lacks ({open}): {other}"),
+        }
+        assert_eq!(
+            held_in(&copy),
+            vec![("mine".to_owned(), 13)],
+            "the copy as it was ({open})"
+        );
+        assert!(
+            !layers.join("%held").join("v-0").exists(),
+            "the copy is not left aside ({open})"
+        );
+    }
+    virtax_storage::engine::removals_fail_under(&layers, false);
+    let _ = engine.stop();
+}
+
+/// The same refused open over a disk slow to keep what is fetched, its
+/// removal of what it made failing too: nothing the open fetched lands in
+/// this worker's copy once it is put back.
+#[test]
+fn an_open_refused_whose_removal_fails_keeps_nothing_in_the_copy_put_back() {
+    let place = Place::small();
+    let (_, lost, _) = written_then_left(&place);
+    record_at(&place, &lost, Use::Free);
+    let layers = place.dir.path().join("worker-0").join("layers");
+    let copy = layers.join("v-0");
+    std::fs::create_dir_all(&copy).expect("a copy made");
+    std::fs::write(copy.join("mine"), b"this worker's").expect("the copy's file");
+    virtax_storage::engine::keeps_slowly(&layers, Some(Duration::from_millis(300)));
+    virtax_storage::engine::removals_fail_under(&layers, true);
+    let engine = place.worker("worker-0");
+    engine.asking_again_at_most(Duration::from_secs(1));
+    let warmed = engine.warm(&VolumeName::from("v"));
+    thread::sleep(Duration::from_millis(900));
+    virtax_storage::engine::keeps_slowly(&layers, None);
+    virtax_storage::engine::removals_fail_under(&layers, false);
+    match warmed {
+        Err(EngineError::Unplaced { layer, .. }) => assert_eq!(layer, LayerName::from("v-0")),
+        Ok(_) => panic!("the layer was opened"),
+        Err(other) => panic!("refused, but not for what it lacks: {other}"),
+    }
+    assert_eq!(
+        held_in(&copy),
+        vec![("mine".to_owned(), 13)],
+        "the copy as it was, nothing the open fetched kept in it"
     );
     let _ = engine.stop();
 }
@@ -12116,5 +12223,368 @@ fn a_held_segment_this_worker_pushed_is_never_a_stray_while_hidden() {
             refused.to_string().contains("though this worker pushed it"),
             "it says why: {refused}"
         );
+    }
+}
+
+/// The checkpoint slots of `v-0` in the record's places: where each lies in
+/// the pool and the log's end its head names.
+fn slot_heads(place: &Place) -> Vec<(u64, u64)> {
+    let segments: Vec<u64> = {
+        let state = place.record.state.lock().expect("record");
+        let layer = AnyLayer::Disk(LayerName::from("v-0"));
+        state
+            .segments
+            .iter()
+            .filter(|segment| segment.layer() == Some(&layer))
+            .map(|segment| segment.at)
+            .collect()
+    };
+    segments
+        .into_iter()
+        .filter_map(|at| {
+            let mut block = vec![0; 2 * 4096];
+            place.base().read(at, &mut block).ok()?;
+            let head = &block[4096..4096 + 24];
+            (block.starts_with(b"VXSG") && block[6] == 5 && head.starts_with(b"VXMP")).then(|| {
+                (
+                    at,
+                    u64::from_le_bytes(head[16..24].try_into().expect("8 bytes")),
+                )
+            })
+        })
+        .collect()
+}
+
+/// Takes checkpoint turns of `volume`'s live layer until its checkpoint has
+/// moved: a turn a pool's least time apart holds back is written at a later
+/// turn, the checkpoints held otherwise.
+fn checkpointed(engine: &Engine, volume: &VolumeName) {
+    let before = stats(engine, "v-0").checkpoint;
+    let since = Instant::now();
+    loop {
+        assert!(engine.checkpoint_turn(volume), "a live layer to checkpoint");
+        settle(engine);
+        if stats(engine, "v-0").checkpoint != before {
+            return;
+        }
+        assert!(
+            since.elapsed() < Duration::from_secs(60),
+            "a checkpoint is written within a minute"
+        );
+        thread::sleep(Duration::from_millis(50));
+    }
+}
+
+/// Both slots holding a checkpoint, the log written past the older one and
+/// written over before the newer one, and what the newer one frees given
+/// back: the newer slot's body not whole (a write of it cut), the layer is
+/// opened from the older slot on another worker and reads as written. The
+/// older slot's replay finds every segment it reads. On a bucket held in
+/// memory, appending and not, and on the file pool.
+#[test]
+fn the_older_slot_replays_whole_after_the_newer_one_gave_back_what_it_freed() {
+    older_slot_replays_whole(false);
+}
+
+/// As above, the newest checkpoint never copied into the other slot (that
+/// write refused or failed, as at a full pool), so the older slot stays a
+/// checkpoint behind the newer when what it freed is given back: the open
+/// from the older slot still finds every segment its replay reads.
+#[test]
+fn the_older_slot_a_checkpoint_behind_replays_whole_after_a_give_back() {
+    older_slot_replays_whole(true);
+}
+
+fn older_slot_replays_whole(copies_held: bool) {
+    const WRITE: usize = 120 * 1024;
+    for pool in ["file", "plain", "appending"] {
+        let (place, objects) = match pool {
+            // A file pool whatever VIRTAX_TEST_POOL says.
+            "file" => {
+                let mut place = Place::new(512 * MIB, 256 * 1024, 128 * 1024);
+                place.bucket = None;
+                place.tally = None;
+                (place, None)
+            }
+            appending => {
+                let (place, objects) = Place::on_memory_of(256 * 1024, appending == "appending");
+                (place, Some(objects))
+            }
+        };
+        let size = 32 * MIB;
+        let volume = VolumeName::from("v");
+        place
+            .record
+            .put("v", size, &[], Some("v-0"), Some("worker-0"));
+        let mut model = Model::new(size);
+        let engine = place.worker("worker-0");
+        engine.hold_copies(copies_held);
+        engine.hold_checkpoints(true);
+        let disk = engine.warm(&volume).expect("warm");
+        // Two writes fill a segment of 256 KiB; four, past a checkpoint's
+        // least gap. Each checkpoint is taken here, where the test puts it.
+        let mut writes = |at: u64, seed: u64, count: u64| {
+            for index in 0..count {
+                model.write(
+                    &disk,
+                    at + index * WRITE as u64,
+                    &pattern(seed + index, WRITE),
+                );
+            }
+            disk.flush().expect("a flush");
+            settle(&engine);
+        };
+        writes(0, 1, 4);
+        checkpointed(&engine, &volume);
+        // Written over: below the older checkpoint, dead by the time of
+        // both slots, what the give-back below may take.
+        writes(0, 10, 4);
+        checkpointed(&engine, &volume);
+        settle(&engine);
+        let older = stats(&engine, "v-0").checkpoint;
+        // Past the older checkpoint: a segment's worth, then written over,
+        // then the newer checkpoint, whose map no longer reaches it.
+        writes(2 * MIB, 20, 2);
+        writes(2 * MIB, 30, 2);
+        writes(3 * MIB, 40, 2);
+        checkpointed(&engine, &volume);
+        settle(&engine);
+        let newer = stats(&engine, "v-0").checkpoint;
+        assert!(newer > older, "a newer checkpoint ({pool})");
+        assert!(engine.give_back_turn(&volume));
+        let given_back = stats(&engine, "v-0").given_back;
+        assert!(
+            !given_back.is_empty(),
+            "the give-back gave something back ({pool})"
+        );
+        drop(disk);
+        let _ = engine.stop();
+        drop(engine);
+        // The newer slot's body not whole, as a write of it cut there.
+        let mut heads = slot_heads(&place);
+        heads.sort_by_key(|(_, end)| *end);
+        assert!(heads.len() >= 2, "both slots hold a checkpoint: {heads:?}");
+        let older_end = heads[heads.len() - 2].1;
+        // Nothing went back that either slot's replay reads: all of it lies
+        // below the older slot's start (both slots' once the newest is
+        // copied into the other).
+        let below = u32::try_from(older_end / (256 * 1024)).expect("an ordinal");
+        assert!(
+            given_back.iter().all(|ordinal| *ordinal < below),
+            "all it gave back lies below the older slot's start, segment {below} ({pool}): {given_back:?}"
+        );
+        let (newest_at, _) = *heads.last().expect("the newest");
+        // Its body's first block zeroed where the bucket keeps it, or in the
+        // file pool's file.
+        match &objects {
+            Some(objects) => {
+                let (key, _) = checkpoint_heads(objects)
+                    .into_iter()
+                    .max_by_key(|(_, end)| *end)
+                    .expect("the newest slot's first piece");
+                let mut piece = objects.piece(&key).expect("its piece").to_vec();
+                piece[2 * 4096..3 * 4096].fill(0);
+                objects.put_piece(&key, piece);
+            }
+            None => {
+                place
+                    .base()
+                    .write(newest_at + 2 * 4096, &vec![0; 4096])
+                    .expect("zeroed");
+                place.base().flush().expect("flushed");
+            }
+        }
+        place
+            .record
+            .put("v", size, &[], Some("v-0"), Some("worker-1"));
+        let other = place.worker("worker-1");
+        other.asking_again_at_most(Duration::from_secs(1));
+        let disk = other
+            .warm(&volume)
+            .unwrap_or_else(|error| panic!("opened from the other slot ({pool}): {error}"));
+        assert_eq!(
+            stats(&other, "v-0").replayed_from,
+            older_end,
+            "replayed from the older checkpoint ({pool})"
+        );
+        model.check(&disk);
+        drop(disk);
+        let _ = other.stop();
+    }
+}
+
+/// The newest checkpoint copied into the other slot (something dead lay
+/// between the two): both slots begin where it does, and either one cut
+/// (its body zeroed) leaves the other, the same checkpoint, to open from on
+/// another worker, reading as written. On a bucket held in memory and on
+/// the file pool.
+#[test]
+fn a_checkpoint_copied_into_the_other_slot_opens_from_either() {
+    const WRITE: usize = 120 * 1024;
+    for (pool, cut) in [("file", 0usize), ("file", 1), ("plain", 0), ("plain", 1)] {
+        let (place, objects) = match pool {
+            "file" => {
+                let mut place = Place::new(512 * MIB, 256 * 1024, 128 * 1024);
+                place.bucket = None;
+                place.tally = None;
+                (place, None)
+            }
+            _ => {
+                let (place, objects) = Place::on_memory_of(256 * 1024, false);
+                (place, Some(objects))
+            }
+        };
+        let size = 32 * MIB;
+        let volume = VolumeName::from("v");
+        place
+            .record
+            .put("v", size, &[], Some("v-0"), Some("worker-0"));
+        let mut model = Model::new(size);
+        let engine = place.worker("worker-0");
+        engine.hold_checkpoints(true);
+        let disk = engine.warm(&volume).expect("warm");
+        let mut writes = |at: u64, seed: u64, count: u64| {
+            for index in 0..count {
+                model.write(
+                    &disk,
+                    at + index * WRITE as u64,
+                    &pattern(seed + index, WRITE),
+                );
+            }
+            disk.flush().expect("a flush");
+            settle(&engine);
+        };
+        writes(0, 1, 4);
+        checkpointed(&engine, &volume);
+        // Written over past the first checkpoint, then the second: dead
+        // between the slots, so the second is copied into the other slot.
+        writes(0, 10, 4);
+        writes(MIB, 20, 4);
+        checkpointed(&engine, &volume);
+        let since = Instant::now();
+        while stats(&engine, "v-0").slot_copies == 0 {
+            assert!(engine.checkpoint_turn(&volume));
+            assert!(
+                since.elapsed() < Duration::from_secs(30),
+                "the newest is copied ({pool})"
+            );
+            thread::sleep(Duration::from_millis(50));
+        }
+        let end = stats(&engine, "v-0").checkpoint;
+        drop(disk);
+        let _ = engine.stop();
+        drop(engine);
+        let mut heads = slot_heads(&place);
+        heads.sort();
+        assert!(
+            heads.len() == 2 && heads.iter().all(|(_, at)| *at == end),
+            "both slots hold the newest checkpoint ({pool}): {heads:?}"
+        );
+        let (cut_at, _) = heads[cut];
+        match &objects {
+            Some(objects) => {
+                let segment = 256 * 1024u64;
+                let key = format!("test/pool-a/{:08x}/00", cut_at / segment);
+                let mut piece = objects.piece(&key).expect("its piece").to_vec();
+                piece[2 * 4096..3 * 4096].fill(0);
+                objects.put_piece(&key, piece);
+            }
+            None => {
+                place
+                    .base()
+                    .write(cut_at + 2 * 4096, &vec![0; 4096])
+                    .expect("zeroed");
+                place.base().flush().expect("flushed");
+            }
+        }
+        place
+            .record
+            .put("v", size, &[], Some("v-0"), Some("worker-1"));
+        let other = place.worker("worker-1");
+        other.asking_again_at_most(Duration::from_secs(1));
+        let disk = other.warm(&volume).unwrap_or_else(|error| {
+            panic!("opened from the other slot ({pool}, cut {cut}): {error}")
+        });
+        assert_eq!(
+            stats(&other, "v-0").replayed_from,
+            end,
+            "replayed from the same checkpoint ({pool}, cut {cut})"
+        );
+        model.check(&disk);
+        drop(disk);
+        let _ = other.stop();
+    }
+}
+
+/// A save of a layer of memory that fails part way leaves nothing of its
+/// own to be put by a later flush: its places, given to another layer that
+/// writes there, keep that layer's bytes when the worker's pool flushes for
+/// a write of its own, and the flush is not refused. On a bucket held in
+/// memory, appending and not.
+#[test]
+fn a_failed_save_leaves_nothing_a_later_flush_puts_in_its_places() {
+    for appending in [false, true] {
+        let (place, _objects) = Place::small_on_memory(appending);
+        let size = 32 * MIB;
+        let memory = pattern(41, size as usize);
+        let pages = vec![Pages {
+            from: Bytes(0),
+            size: Bytes(size),
+        }];
+        let layer = MemoryLayerName::try_from("point-1").expect("a name");
+        let any = AnyLayer::Memory(layer.clone());
+        place
+            .record
+            .put("w", 8 * MIB, &[], Some("w-0"), Some("worker-0"));
+        let engine = place.worker("worker-0");
+        let failing = Source {
+            pages,
+            memory,
+            fail_after: Some(16 * MIB),
+            reads: AtomicU64::new(0),
+        };
+        assert!(
+            engine.save_memory(&layer, &failing).is_err(),
+            "the save fails part way"
+        );
+        // The cut save's places are another layer's now, which writes there.
+        let other = AnyLayer::Memory(MemoryLayerName::try_from("other").expect("a name"));
+        let taken: Vec<u64> = {
+            let mut state = place.record.state.lock().expect("record");
+            state
+                .segments
+                .iter_mut()
+                .filter(|segment| segment.layer() == Some(&any))
+                .map(|segment| {
+                    segment.usage = Use::Held {
+                        by: NodeName::from("worker-9"),
+                        layer: other.clone(),
+                    };
+                    segment.at
+                })
+                .collect()
+        };
+        assert!(!taken.is_empty(), "the cut save held places");
+        let theirs = vec![0x5a; 4096];
+        for at in &taken {
+            place.pool_write(at + 4096, &theirs);
+        }
+        // A write of the worker's own, and its flush: the pool puts whatever
+        // it holds unflushed.
+        let disk = engine.warm(&VolumeName::from("w")).expect("warm");
+        disk.write(0, &pattern(5, 64 * 1024)).expect("a write");
+        disk.flush().unwrap_or_else(|error| {
+            panic!("the flush is not refused (appending: {appending}): {error}")
+        });
+        settle(&engine);
+        for at in &taken {
+            let mut there = vec![0; theirs.len()];
+            place.pool_read(at + 4096, &mut there);
+            assert!(
+                there == theirs,
+                "the other layer's bytes at {at} (appending: {appending})"
+            );
+        }
+        let _ = engine.stop();
     }
 }

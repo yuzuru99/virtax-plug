@@ -285,9 +285,15 @@ async fn try_again(api: &Api, read: &mut Read) {
 }
 
 /// A pair's chain when it is whole and covers every one of `hosts`, or why
-/// it cannot be shown.
+/// it cannot be shown. A new pair is judged as one given for the first time
+/// is (`certificate::read`): one whose chain cannot be read whole, or whose
+/// certificate is not valid as it is judged, is never shown in place of the
+/// pair before, which stays.
 fn verdict(hosts: &[String], chain: String, key: &str) -> Verdict {
     if let Some(why) = virtax_program::pair::unshowable(&chain, key) {
+        return Verdict::Why(why);
+    }
+    if let Err(why) = whole_and_valid_now(&chain) {
         return Verdict::Why(why);
     }
     let names = virtax_program::pair::names(&chain);
@@ -300,6 +306,27 @@ fn verdict(hosts: &[String], chain: String, key: &str) -> Verdict {
         Some(host) => Verdict::Why(format!("its certificate does not cover {host}")),
         None => Verdict::Chain(chain),
     }
+}
+
+/// Whether every certificate of `chain` reads, and its first is valid now,
+/// as a pair given for the first time must be.
+fn whole_and_valid_now(chain: &str) -> Result<(), String> {
+    use rustls::pki_types::CertificateDer;
+    use rustls::pki_types::pem::PemObject;
+    let certificates = CertificateDer::pem_slice_iter(chain.as_bytes())
+        .collect::<Result<Vec<_>, _>>()
+        .map_err(|_| String::from("its certificate does not read"))?;
+    let mut parsed = certificates
+        .iter()
+        .map(|certificate| x509_parser::parse_x509_certificate(certificate).map(|(_, it)| it));
+    let first = parsed
+        .next()
+        .ok_or_else(|| String::from("its certificate secret holds no certificate"))?
+        .map_err(|_| String::from("its certificate does not read"))?;
+    if parsed.any(|other| other.is_err()) {
+        return Err(String::from("a certificate of its chain does not read"));
+    }
+    crate::certificate::valid_now(first.validity())
 }
 
 #[cfg(test)]

@@ -19,6 +19,26 @@ use crate::state::ClusterState;
 
 const INSTALL_NODE_SCRIPT: &str = include_str!("../node/install-node.sh");
 const WORKER_READY_TIMEOUT: Duration = Duration::from_secs(120);
+/// How long a joined ingress node is given for the cluster to record its
+/// holds: it reports every 10 s, and its first report after the join takes them.
+const INGRESS_HOLDS_WITHIN: Duration = Duration::from_secs(60);
+
+/// An ingress node's ready line: ready, and, when another node holds one of
+/// its addresses (an address has one holder, the first), without it.
+pub(crate) fn ingress_ready_said(name: &str, holds: &crate::control_api::Holds) -> String {
+    if holds.another.is_empty() {
+        return format!("ingress '{name}' is healthy and ready");
+    }
+    let without: Vec<String> = holds
+        .another
+        .iter()
+        .map(|(address, by)| format!("{address} (held by '{by}')"))
+        .collect();
+    format!(
+        "ingress '{name}' is healthy and ready, without {}",
+        without.join(", ")
+    )
+}
 /// How far apart two looks at a drained worker must both find it holding
 /// nothing of any machine before it is changed.
 const HOLDS_APART: Duration = Duration::from_secs(5);
@@ -334,6 +354,40 @@ pub(crate) fn ingress_kernel_check(edge: bool) -> String {
     format!("{functions}ingress_drivers \"$(uname -r)\" {edge:?} || exit 1\n")
 }
 
+/// A single node's worker's check that its kernel has what a single node's
+/// host adds to a worker's drivers (install-node.sh's own `worker_drivers`,
+/// with the single node's flag): preflight asks each worker before it knows
+/// that every node is on one host, so it is asked again once it does.
+pub(crate) fn single_node_drivers_check() -> String {
+    let functions = ["drivers_lacked", "worker_drivers"]
+        .iter()
+        .map(|name| install_node_function(name).unwrap_or_default())
+        .collect::<String>();
+    format!("{functions}worker_drivers \"$(uname -r)\" \"\" \"1\" || exit 1\n")
+}
+
+/// Asks a single node's host for the drivers a single node's worker needs,
+/// before anything is marked or written: one it lacks refuses the run in
+/// preflight's words.
+async fn single_node_drivers(spec: &ClusterSpec) -> Result<()> {
+    let Some(worker) = spec.worker.first() else {
+        return Ok(());
+    };
+    let script = format!("set -eu\n{}", single_node_drivers_check());
+    let asked = ssh::run_stdin(&worker.ssh, "sh -s", script.as_bytes())
+        .await
+        .with_context(|| {
+            format!(
+                "preflight failed on node '{}' ({})",
+                worker.name, worker.ssh
+            )
+        });
+    match asked {
+        Ok(_) => Ok(()),
+        Err(error) => preflight_refusal(vec![format!("{error:#}")]),
+    }
+}
+
 /// install-node.sh's own function `name`, as it stands in the script.
 pub(crate) fn install_node_function(name: &str) -> Option<&'static str> {
     let start = INSTALL_NODE_SCRIPT.find(&format!("\n{name}() {{"))? + 1;
@@ -563,6 +617,9 @@ pub async fn run(
         .await,
     )?;
     let one = crate::one_host::look(&spec, &hosts).await?;
+    if one.is_some() {
+        single_node_drivers(&spec).await?;
+    }
     if one.is_none() {
         let mut marked = state.was_single_node();
         if stale_single_node_mark(marked, &ours, &single) {
@@ -974,6 +1031,7 @@ async fn preflight(
     failed.extend(ingress_beside_worker(spec, &hosts));
     let (short, mut below) = memory_by_host(spec, &hosts, &memory);
     failed.extend(short);
+    below.extend(keep_by_host(spec, &memory));
     match crate::issuer::judged(spec, &issuers) {
         crate::issuer::Judged::Fine => {}
         crate::issuer::Judged::Warned(said) => below.push(said),
@@ -2435,6 +2493,46 @@ pub(crate) fn memory_by_host(
     (refused, below)
 }
 
+/// What a host needs for itself beside its worker's keep (worker:keep): 2 GiB, or a sixteenth of its memory where
+/// that is more.
+pub(crate) fn host_s_own(memory: u64) -> u64 {
+    (2 * GIB).max(memory / 16)
+}
+
+/// What each worker's `put_away.keep` leaves its host, as the host's memory said (worker:keep): a keep above the host's
+/// memory less what the host needs for itself is said, with the host, the keep and the most it may be, and the run
+/// goes on. A worker without a keep, or whose host did not say its memory, is not judged.
+pub(crate) fn keep_by_host(spec: &ClusterSpec, memory: &BTreeMap<String, u64>) -> Vec<String> {
+    spec.worker
+        .iter()
+        .filter_map(|node| {
+            let keep = node.put_away.as_ref()?.keep?.0;
+            let have = *memory.get(&node.name)?;
+            let own = host_s_own(have);
+            let most = have.saturating_sub(own);
+            (keep > most).then(|| {
+                format!(
+                    "worker '{}' ({}) has put_away.keep {} on a host with {} of memory, which leaves the host less than the {} it needs for itself (2 GiB, or a sixteenth of its memory where that is more): give it a keep of at most {}, or leave keep unset",
+                    node.name,
+                    node.ssh,
+                    shown(keep),
+                    shown(have),
+                    shown(own),
+                    shown_at_most(most)
+                )
+            })
+        })
+        .collect()
+}
+
+/// A size as [`shown`] says it, its tenths of a GiB rounded down, for a most that must not be said larger than it is.
+fn shown_at_most(bytes: u64) -> String {
+    match bytes < GIB {
+        true => shown(bytes),
+        false => shown(bytes / (GIB / 10) * (GIB / 10)),
+    }
+}
+
 /// What a worker host's preflight says of the host's check of a packet's
 /// way back: the worker turns it off for its own taps and tunnel, which
 /// does nothing while the check for every device is strict.
@@ -3159,6 +3257,10 @@ async fn reconcile_ingress(
         } else {
             println!("  ingress '{}' is already a cluster member", node.name);
         }
+        let holds = session
+            .wait_for_ingress_holds(&node.name, &node.addresses, INGRESS_HOLDS_WITHIN)
+            .await?;
+        println!("  {}", ingress_ready_said(&node.name, &holds));
     }
 
     for name in &plan.ingress_existing {

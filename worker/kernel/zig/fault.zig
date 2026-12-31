@@ -42,11 +42,14 @@ fn served(region: *Region, index: u64, fault: *kernel.VmFault, write: bool, curr
     // The page displaced is mapped in this region only where the region may
     // map it from below, or, for the zero page its own layer held, wherever
     // the zero page is: a page below that only other regions map is mapped
-    // in none of this region's mappings.
+    // in none of this region's mappings. A page no layer has is mapped from
+    // below only by a read fault, which marks it first, so the mark alone
+    // says whether the zero page may be mapped in its place: the zero page
+    // mapped for other pages, of this region or of any other, is not.
     const stale = !copying.zapped and if (current) |mapped|
         mapped != own.page
     else if (own.displaced) |displaced|
-        region.mayMapBelow(index) or (displaced == kernel.page.zero() and kernel.page.isMapped(displaced))
+        region.mayMapBelow(index) or (own.held and kernel.page.isMapped(displaced))
     else
         false;
     if (own.displaced != null) region.clearMappedBelow(index);

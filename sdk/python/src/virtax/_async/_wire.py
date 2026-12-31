@@ -3,7 +3,9 @@ every call carries, a leader's change waited out, and each failure read as the A
 
 from __future__ import annotations
 
+import asyncio
 import re
+import sys
 from collections.abc import AsyncIterator, Callable
 from dataclasses import dataclass
 from typing import Generic, TypeVar
@@ -277,6 +279,16 @@ class AsyncWire:
             if kept:
                 raise kept[0] from None
             raise self.failed(error) from None
+        except asyncio.CancelledError:
+            # A request iterator that raises makes grpc cancel the call: the caller is given its input's own failure.
+            # A cancel is the caller's own whenever its task is being cancelled, and goes on as one, as does a cancel
+            # with no failure of the input. Python 3.10 cannot tell: there, a caller's cancel that comes once its input
+            # has failed is the one case answered with the input's failure.
+            task = asyncio.current_task()
+            cancelled = sys.version_info >= (3, 11) and task is not None and task.cancelling() > 0
+            if kept and not cancelled:
+                raise kept[0] from None
+            raise
 
     async def stream(
         self,

@@ -7,7 +7,8 @@
 use super::*;
 
 /// A cluster at `rules` with workers w1 and w2, each applying every rules
-/// this build does.
+/// this build does, and `rules` when they are newer (a raise this build
+/// declares before it applies them).
 fn at(rules: u32) -> State {
     let mut state = State::from(proto::State {
         rules,
@@ -20,7 +21,10 @@ fn at(rules: u32) -> State {
                 name: String::from(name),
                 at: String::from(at),
                 kind: proto::NodeKind::Worker as i32,
-                applies: Some(crate::APPLIES),
+                applies: Some(proto::Applies {
+                    to: crate::APPLIES.to.max(rules),
+                    ..crate::APPLIES
+                }),
                 has: Some(virtax_machine::proto::Has {
                     device_programs: Vec::new(),
                     architecture: virtax_machine::proto::Architecture::X8664 as i32,
@@ -531,6 +535,181 @@ fn from_the_fourteenth_rules_a_draining_worker_is_drained_once_its_last_disk_is_
                 .as_deref(),
             Some("w1"),
             "the word is taken"
+        );
+        assert_eq!(
+            membership(&state, "w1") == proto::Membership::Drained,
+            drained,
+            "at rules {rules}"
+        );
+    }
+}
+
+/// m1 on w2, still arriving from draining w1 after its start there was given
+/// up (`wanted` and its phase as the give-up leaves them, on no worker): w1's
+/// drain waits for that arrival.
+fn given_up_arriving_from_w1(rules: u32, wanted: Phase) -> State {
+    let mut state = at(rules);
+    disk(&mut state, "d1");
+    done::<proto::Placed>(apply(&mut state, efi_machine("m1", "d1", "10.1.0.2")));
+    state.update::<Machines, _>(&String::from("m1"), |machine| {
+        machine.on = None;
+        machine.set_wanted(wanted);
+        machine.set_phase(wanted);
+        machine.arriving = Some(proto::Arriving {
+            from: String::from("w1"),
+        });
+    });
+    state.update::<Volumes, _>(&String::from("d1"), |volume| {
+        volume.open = None;
+        volume.held = None;
+    });
+    drain(&mut state, "w1");
+    assert_eq!(
+        membership(&state, "w1"),
+        proto::Membership::Draining,
+        "at rules {rules}: the arrival holds its drain"
+    );
+    state
+}
+
+/// From the fifteenth rules a start that ends an arrival from a draining
+/// worker drains it, in the same change; below them it waits for the next
+/// change that settles drains.
+#[test]
+fn from_the_fifteenth_rules_a_start_that_ends_the_arrival_a_drain_waits_for_drains_it() {
+    for (rules, drained) in [(14, false), (15, true)] {
+        let mut state = given_up_arriving_from_w1(rules, Phase::Stopped);
+        done::<proto::Wanted>(apply(
+            &mut state,
+            change(Change::StartMachine(proto::StartMachine {
+                machine: String::from("m1"),
+                on: String::new(),
+            })),
+        ));
+        assert_eq!(held::machine(&state, 0).arriving, None, "at rules {rules}");
+        assert_eq!(
+            membership(&state, "w1") == proto::Membership::Drained,
+            drained,
+            "at rules {rules}"
+        );
+    }
+}
+
+/// From the fifteenth rules a wake that ends an arrival from a draining
+/// worker drains it, in the same change.
+#[test]
+fn from_the_fifteenth_rules_a_wake_that_ends_the_arrival_a_drain_waits_for_drains_it() {
+    for (rules, drained) in [(14, false), (15, true)] {
+        let mut state = given_up_arriving_from_w1(rules, Phase::Hibernated);
+        done::<proto::Wanted>(apply(
+            &mut state,
+            change(Change::WakeMachine(proto::WakeMachine {
+                machine: String::from("m1"),
+                on: String::new(),
+            })),
+        ));
+        assert_eq!(held::machine(&state, 0).arriving, None, "at rules {rules}");
+        assert_eq!(
+            membership(&state, "w1") == proto::Membership::Drained,
+            drained,
+            "at rules {rules}"
+        );
+    }
+}
+
+/// From the fifteenth rules a machine carried on elsewhere from a point,
+/// which takes its disk with it, drains the worker it left, in the same
+/// change: nothing is on it and it holds nothing back.
+#[test]
+fn from_the_fifteenth_rules_a_machine_carried_on_elsewhere_from_a_point_drains_the_worker_it_left()
+{
+    for (rules, drained) in [(14, false), (15, true)] {
+        let mut state = at(rules);
+        disk(&mut state, "d1");
+        done::<proto::Placed>(apply(&mut state, efi_machine("m1", "d1", "10.1.0.2")));
+        transition(&mut state, "m1", Phase::Running);
+        let moving: proto::Placed = done(apply(
+            &mut state,
+            change(Change::MoveMachine(proto::MoveMachine {
+                machine: String::from("m1"),
+                to: String::from("w2"),
+                held_still_at_most: None,
+                draining: String::new(),
+            })),
+        ));
+        assert_eq!(moving.moving.as_deref(), Some("w2"));
+        drain(&mut state, "w1");
+        assert_eq!(membership(&state, "w1"), proto::Membership::Draining);
+        done::<proto::Noted>(report(
+            &mut state,
+            Reported::Taken(proto::TakenHere {
+                point: String::from("m1.move.1"),
+                of: Some(proto::Taken {
+                    memory: vec![proto::MemoryRegion {
+                        at: 0,
+                        size: 1 << 20,
+                        layers: vec![String::from("m1.a")],
+                    }],
+                    disks: Vec::new(),
+                }),
+                machine: String::from("m1"),
+            }),
+        ));
+        done::<proto::Placed>(report(
+            &mut state,
+            Reported::Moved(proto::reported::Moved {
+                machine: String::from("m1"),
+                to: String::from("w2"),
+                from: String::from("m1.move.1"),
+            }),
+        ));
+        assert_eq!(held::machine(&state, 0).on.as_deref(), Some("w2"));
+        assert_eq!(held(&state, "d1").as_deref(), Some("w2"));
+        assert_eq!(
+            membership(&state, "w1") == proto::Membership::Drained,
+            drained,
+            "at rules {rules}"
+        );
+    }
+}
+
+/// From the fifteenth rules a start given up where a machine arrived ends
+/// its arrival, so the draining worker it came from is drained by the
+/// give-up; below them it still waits, for someone to start, wake or stop the
+/// machine.
+#[test]
+fn from_the_fifteenth_rules_a_start_given_up_ends_the_arrival_a_drain_waits_for() {
+    for (rules, drained) in [(14, false), (15, true)] {
+        let mut state = at(rules);
+        disk(&mut state, "d1");
+        done::<proto::Placed>(apply(&mut state, efi_machine("m1", "d1", "10.1.0.2")));
+        state.update::<Machines, _>(&String::from("m1"), |machine| {
+            machine.on = Some(String::from("w2"));
+            machine.arriving = Some(proto::Arriving {
+                from: String::from("w1"),
+            });
+        });
+        state.update::<Volumes, _>(&String::from("d1"), |volume| {
+            volume.open = Some(String::from("w2"));
+            volume.held = Some(String::from("w2"));
+        });
+        drain(&mut state, "w1");
+        assert_eq!(membership(&state, "w1"), proto::Membership::Draining);
+        done::<proto::Placed>(report(
+            &mut state,
+            Reported::Stayed(proto::reported::Stayed {
+                machine: String::from("m1"),
+                doing: proto::Doing::Start as i32,
+                why: String::from("its vmm ended as it started, 5 times in a row"),
+                at: None,
+                point: String::new(),
+            }),
+        ));
+        assert_eq!(held::machine(&state, 0).on, None, "at rules {rules}");
+        assert_eq!(
+            held::machine(&state, 0).arriving.is_none(),
+            drained,
+            "at rules {rules}"
         );
         assert_eq!(
             membership(&state, "w1") == proto::Membership::Drained,

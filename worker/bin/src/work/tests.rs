@@ -30,6 +30,7 @@ mod ended_memory;
 mod ended_starting;
 mod ended_states;
 mod fabric;
+mod one_place;
 
 /// A worker's peers as the tests serve them: what `Peers` answers, and a
 /// round of pages taken and counted, since the worker a machine moves to is
@@ -535,6 +536,8 @@ struct Module {
     /// The memory each region is mapped into; removing the region takes the
     /// pages written there with it.
     mapped: BTreeMap<RegionName, String>,
+    /// Regions its listing leaves out, as a paged listing may miss one.
+    unlisted: BTreeSet<RegionName>,
     unmapped: Vec<String>,
     /// How long letting go of a machine's mapping takes, as unmapping many
     /// pages does.
@@ -966,7 +969,7 @@ impl Memory for FakeMemory {
         Ok(holds)
     }
 
-    fn regions(&self) -> anyhow::Result<Option<Vec<(RegionName, MemoryLayerName)>>> {
+    fn regions(&self) -> anyhow::Result<Option<Vec<crate::memory::Listed>>> {
         let module = self.0.lock().unwrap();
         match module.listing {
             Listing::Lists => {}
@@ -979,7 +982,12 @@ impl Memory for FakeMemory {
             module
                 .regions
                 .iter()
-                .map(|(region, (_, own))| (region.clone(), own.clone()))
+                .filter(|(region, _)| !module.unlisted.contains(*region))
+                .map(|(region, (_, own))| crate::memory::Listed {
+                    name: region.clone(),
+                    own: own.clone(),
+                    memory: module.mapped.get(region).cloned(),
+                })
                 .collect(),
         ))
     }
@@ -1295,6 +1303,9 @@ struct StartsOf {
     /// The vmms refuse every start as a vmm that cannot build the machine on
     /// its host does (CannotStart), with this reason.
     cannot_build: Mutex<Option<String>>,
+    /// A register every restore and start refuses, as a host whose KVM does
+    /// not take one the state holds.
+    not_taken: Mutex<Option<String>>,
     asked: std::sync::atomic::AtomicUsize,
     /// The vmms are of a build that cannot be built ahead for a machine.
     old: std::sync::atomic::AtomicBool,
@@ -1616,6 +1627,10 @@ impl Vmm for FakeVmm {
             let Some((built, _)) = held.prepared.clone() else {
                 return Err(Status::failed_precondition("this vmm has no machine"));
             };
+            let refused = self.6.not_taken.lock().unwrap().clone();
+            if let Some(register) = refused {
+                return Err(not_taken(&register));
+            }
             if self.6.unfit.load(std::sync::atomic::Ordering::SeqCst) {
                 return Err(virtax_program::failure(
                     tonic::Code::FailedPrecondition,
@@ -1651,6 +1666,10 @@ impl Vmm for FakeVmm {
             return Err(Status::failed_precondition(
                 "the state cannot be read: it is not a state a vmm saved",
             ));
+        }
+        let refused = self.6.not_taken.lock().unwrap().clone();
+        if let Some(register) = refused {
+            return Err(not_taken(&register));
         }
         let cannot_build = self.6.cannot_build.lock().unwrap().clone();
         if let Some(why) = cannot_build {
@@ -9324,4 +9343,17 @@ fn a_record_kept_on_a_worker_s_own_is_as_last_changed_after_a_power_loss() {
             "{lost:?}: the record as last changed"
         );
     }
+}
+
+/// The vmm's refusal of a state that holds `register`, which this host's
+/// KVM does not take.
+fn not_taken(register: &str) -> Status {
+    virtax_program::failure(
+        tonic::Code::FailedPrecondition,
+        format!("this host does not take the machine's {register}"),
+        "virtax.vmm.NotTaken",
+        &vmm::NotTaken {
+            register: register.to_owned(),
+        },
+    )
 }

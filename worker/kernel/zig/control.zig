@@ -329,8 +329,11 @@ fn removeRegion(argument: *abi.Remove) c_int {
 
 fn putAway(argument: *abi.PutAway) c_int {
     if (argument.into[0] != 0 and !names.isValidPath(&argument.into)) return -E.INVAL;
+    argument.failure = .none;
     const answer = Away.order(argument);
     if (answer != 0) return answer;
+    // A file the module refuses is said in `failure`, the order not taken.
+    if (argument.failure != .none) return 0;
     return done(argument);
 }
 

@@ -754,3 +754,26 @@ async fn a_machine_whose_move_is_undone_is_pointed_back_at_its_own_device() {
         "and only ever at its own device {own}: {pointed:?}"
     );
 }
+
+/// A worker that could not open the machine's disks at the switch, and so
+/// said it can never run it, is asked again at the next move: that cause
+/// may pass, and only an Expect's refusal is kept for the run.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_move_after_a_switch_whose_disks_could_not_be_opened_is_tried_again() {
+    let name = "prepared-never-runs-cannot-open-back-moved-again";
+    let handed = hand_over_ending(name, Some(built()), "worker-0").await;
+    let (pauses_before, _, _) = handed.twice.expect("moved twice");
+    assert!(
+        handed.pauses > pauses_before,
+        "the second move goes to the switch again: {} pauses, {pauses_before} before it",
+        handed.pauses
+    );
+    assert!(
+        !handed
+            .stayed
+            .iter()
+            .any(|why| why.contains("as it said before in this run of it")),
+        "never called off for an earlier word: {:?}",
+        handed.stayed
+    );
+}

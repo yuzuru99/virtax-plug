@@ -764,3 +764,173 @@ async fn from_the_twelfth_rules_a_disk_removed_while_marked_lost_stays_removed_w
     );
     staged.down().await;
 }
+
+/// From the twelfth rules, a machine removed the moment after its stop, its
+/// disk not yet marked lost: the worker lets the disk go only once the record
+/// marks it lost by this worker, so the disk ends marked and held, and no
+/// machine is made over it with older writes.
+#[tokio::test(flavor = "multi_thread")]
+async fn from_the_twelfth_rules_a_removal_before_the_mark_leaves_the_disk_marked_and_held() {
+    let mut staged = Staged::up(75).await;
+    until("the new store is known", || !store_of(&staged).0).await;
+    staged.machine("mch-soon", SMALL).await;
+    let held = staged.directory.path().join("held.json");
+    crate::work::SAYING_LOST_HELD
+        .lock()
+        .unwrap()
+        .insert(held.clone());
+    let _set_aside = the_store_set_aside(&mut staged).await;
+    staged.until_phase("mch-soon", model::Phase::Stopped).await;
+    let row = |staged: &Staged| {
+        staged
+            .control
+            .repository()
+            .agreed()
+            .1
+            .table::<virtax_cluster::state::Volumes>()
+            .get(&String::from("dsk-mch-soon"))
+            .map(|volume| (volume.held.clone(), volume.lost.clone()))
+    };
+    staged
+        .propose(cluster::change::Change::RemoveMachine(
+            cluster::RemoveMachine {
+                machine: "mch-soon".into(),
+            },
+        ))
+        .await;
+    tokio::time::sleep(Duration::from_secs(5)).await;
+    assert_eq!(
+        row(&staged),
+        Some((Some("worker-0".into()), None)),
+        "held, unmarked, while nothing is said lost"
+    );
+    crate::work::SAYING_LOST_HELD.lock().unwrap().remove(&held);
+    until("the disk is marked lost by worker-0", || {
+        marked(&staged, "dsk-mch-soon").as_deref() == Some("worker-0")
+    })
+    .await;
+    tokio::time::sleep(Duration::from_secs(5)).await;
+    assert_eq!(
+        row(&staged),
+        Some((Some("worker-0".into()), Some("worker-0".into()))),
+        "marked and held once let go"
+    );
+    let copy = cluster::change::Change::CopyDisk(cluster::CopyDisk {
+        id: "dsk-over".into(),
+        made: None,
+        disk: "dsk-mch-soon".into(),
+        described: None,
+        live: "dsk-over-live".into(),
+        source_live: String::new(),
+    });
+    match staged.control.proposer().propose(super::change(copy)).await {
+        Ok((_, Some(virtax_cluster::apply::Outcome::Refused(refusal)))) => assert_eq!(
+            refusal.detail_type, "virtax.machine.DiskLost",
+            "{}",
+            refusal.reason
+        ),
+        other => panic!("a copy of it is not refused DiskLost: {other:?}"),
+    }
+    staged.down().await;
+}
+
+/// From the twelfth rules, a machine whose disk's live layer is lost here
+/// with nothing said of it, removed the moment after its stop, before the
+/// worker's pass says the disk lost: the stop's drop finds the loss and says
+/// it, the disk is kept, and the removal lets it go only once the record
+/// marks it lost, so the disk ends marked and held, and no machine is made
+/// over it.
+#[tokio::test(flavor = "multi_thread")]
+async fn from_the_twelfth_rules_a_disk_lost_here_and_removed_after_its_stop_ends_marked_and_held() {
+    let staged = Staged::up(76).await;
+    until("the new store is known", || !store_of(&staged).0).await;
+    staged.machine("mch-torn", SMALL).await;
+    let held = staged.directory.path().join("held.json");
+    until("the machine's disk is served", || {
+        std::fs::read(&held)
+            .ok()
+            .and_then(|bytes| serde_json::from_slice::<serde_json::Value>(&bytes).ok())
+            .is_some_and(|held| {
+                held["mch-torn"]["served"]
+                    .as_array()
+                    .is_some_and(|served| served.iter().any(|disk| disk == "dsk-mch-torn"))
+            })
+    })
+    .await;
+    let row = |staged: &Staged| {
+        staged
+            .control
+            .repository()
+            .agreed()
+            .1
+            .table::<virtax_cluster::state::Volumes>()
+            .get(&String::from("dsk-mch-torn"))
+            .cloned()
+    };
+    let live = row(&staged)
+        .and_then(|volume| volume.chain.last().map(|layer| layer.layer.clone()))
+        .expect("a live layer");
+    crate::work::SAYING_LOST_HELD
+        .lock()
+        .unwrap()
+        .insert(held.clone());
+    virtax_storage::engine::lose_untold(&live, true);
+    // The push's next look loses it, at most a second: nothing says so but
+    // the stop's drop that finds it.
+    tokio::time::sleep(Duration::from_secs(3)).await;
+    staged
+        .propose(cluster::change::Change::StopMachine(cluster::StopMachine {
+            machine: "mch-torn".into(),
+            force: true,
+            grace: 0,
+        }))
+        .await;
+    staged.until_phase("mch-torn", model::Phase::Stopped).await;
+    staged
+        .propose(cluster::change::Change::RemoveMachine(
+            cluster::RemoveMachine {
+                machine: "mch-torn".into(),
+            },
+        ))
+        .await;
+    tokio::time::sleep(Duration::from_secs(5)).await;
+    assert_eq!(
+        row(&staged).map(|volume| (volume.held, volume.lost)),
+        Some((Some("worker-0".into()), None)),
+        "held, unmarked, while nothing is said lost"
+    );
+    crate::work::SAYING_LOST_HELD.lock().unwrap().remove(&held);
+    let marked_and_held = |staged: &Staged| {
+        row(staged).is_some_and(|volume| {
+            volume.held.as_deref() == Some("worker-0") && volume.lost.as_deref() == Some("worker-0")
+        })
+    };
+    until("the disk is marked lost by worker-0 and held by it", || {
+        marked_and_held(&staged)
+    })
+    .await;
+    tokio::time::sleep(Duration::from_secs(5)).await;
+    assert!(
+        marked_and_held(&staged),
+        "marked and held once let go: {:?}",
+        row(&staged)
+    );
+    let copy = cluster::change::Change::CopyDisk(cluster::CopyDisk {
+        id: "dsk-over-torn".into(),
+        made: None,
+        disk: "dsk-mch-torn".into(),
+        described: None,
+        live: "dsk-over-torn-live".into(),
+        source_live: String::new(),
+    });
+    match staged.control.proposer().propose(super::change(copy)).await {
+        Ok((_, Some(virtax_cluster::apply::Outcome::Refused(refusal)))) => assert_eq!(
+            refusal.detail_type, "virtax.machine.DiskLost",
+            "{}",
+            refusal.reason
+        ),
+        other => panic!("a copy of it is not refused DiskLost: {other:?}"),
+    }
+    virtax_storage::engine::lose_untold(&live, false);
+    staged.down().await;
+}

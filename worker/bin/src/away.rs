@@ -19,6 +19,18 @@ pub fn keep(put_away: &PutAway, memory: u64) -> u64 {
         .map_or_else(|| memory.saturating_sub(reserve(memory)), |keep| keep.0)
 }
 
+/// What a `keep` set in the configuration leaves the host of its `memory`,
+/// and the least it should leave ([`reserve`]), when it leaves less: a keep
+/// the host cannot spare is taken as given, and the host's kernel may end a
+/// vmm, or more, when the module holds that much. None for a keep that
+/// leaves enough, and for one not set, which is reckoned from the memory.
+pub fn too_little_left(put_away: &PutAway, memory: u64) -> Option<(u64, u64)> {
+    let keep = put_away.keep?.0;
+    let left = memory.saturating_sub(keep);
+    let least = reserve(memory);
+    (left < least).then_some((left, least))
+}
+
 /// How the file to put memory away in was found at a start with nothing put
 /// away.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -62,8 +74,15 @@ impl Remade {
 
 /// The file systems that keep their files in memory, by their statfs type: a
 /// file on one is memory itself, and the module's bound on the file's pages in
-/// the page cache is spent by the file alone, so nothing is ever put away.
-const IN_MEMORY: [(u64, &str); 2] = [(0x0102_1994, "tmpfs"), (0x8584_58f6, "ramfs")];
+/// the page cache is spent by the file alone, so nothing is ever put away; a
+/// file on hugetlbfs takes no write at all. A file system the kernel shows as
+/// on a disk is taken as one, even where that disk is memory (a loop device
+/// over a file on tmpfs, a brd ram disk, zram).
+const IN_MEMORY: [(u64, &str); 3] = [
+    (0x0102_1994, "tmpfs"),
+    (0x8584_58f6, "ramfs"),
+    (0x9584_58f6, "hugetlbfs"),
+];
 
 fn memory_file_system(kind: u64) -> Option<&'static str> {
     IN_MEMORY
@@ -339,7 +358,49 @@ pub fn refuse_an_older_module(abi: Option<u32>) -> anyhow::Result<()> {
     Ok(())
 }
 
+/// What a worker says at its start of a keep that leaves the host too
+/// little ([`too_little_left`]), its memory counted as the kernel's MemTotal,
+/// in the installer's words and figures: what the host needs rounded up, the
+/// keep it may have rounded down. None for a keep that leaves enough.
+pub fn too_little_said(put_away: &PutAway, memory: u64) -> Option<String> {
+    let keep = put_away.keep?.0;
+    let (_, least) = too_little_left(put_away, memory)?;
+    Some(format!(
+        "[own] put_away.keep is {} on a host with {} of memory, which leaves the host less than the {} it needs for itself (2 GiB, or a sixteenth of its memory where that is more): give it a keep of at most {}, or leave keep unset; the worker starts all the same",
+        in_gib(keep, Round::Near),
+        in_gib(memory, Round::Near),
+        in_gib(least, Round::Up),
+        in_gib(memory.saturating_sub(least), Round::Down)
+    ))
+}
+
+/// Which way a figure in GiB is taken to a tenth.
+#[derive(Debug, Clone, Copy)]
+enum Round {
+    Near,
+    Up,
+    Down,
+}
+
+/// `bytes` in GiB to a tenth, as the installer says them: "6.3 GiB", and
+/// "96 GiB" for a whole number.
+fn in_gib(bytes: u64, round: Round) -> String {
+    let (scaled, gib) = (u128::from(bytes) * 10, u128::from(GIB));
+    let tenths = match round {
+        Round::Near => (scaled + gib / 2) / gib,
+        Round::Up => scaled.div_ceil(gib),
+        Round::Down => scaled / gib,
+    };
+    match tenths % 10 {
+        0 => format!("{} GiB", tenths / 10),
+        tenth => format!("{}.{tenth} GiB", tenths / 10),
+    }
+}
+
 pub fn settle(put_away: &PutAway, memory: u64) -> anyhow::Result<()> {
+    if let Some(said) = too_little_said(put_away, memory) {
+        tracing::warn!("{said}");
+    }
     refuse_in_memory(&put_away.file)?;
     refuse_an_older_module(
         virtax_host_module::module_abi().context("the host module's ABI does not read")?,
@@ -382,7 +443,7 @@ pub fn settle(put_away: &PutAway, memory: u64) -> anyhow::Result<()> {
             Some(&HostFile::from(put_away.file.clone())),
             Some(Bytes(keep)),
         )
-        .map_err(|error| anyhow::anyhow!("the host module does not put memory away: {error}"))?;
+        .map_err(|error| anyhow::anyhow!("the host module does not put memory away: {error}"))??;
     tracing::info!(
         file = %put_away.file.display(),
         keep,
@@ -475,6 +536,58 @@ mod tests {
         assert_eq!(keep(&put_away(Some(Size(100 * GIB))), 512 * GIB), 100 * GIB);
     }
 
+    /// A keep set in the configuration that leaves the host less than it
+    /// should keep for itself is said, with both figures: public 3010's 4 GiB
+    /// host with keep = "3GiB" leaves 1 GiB of the 2 GiB. One that leaves
+    /// enough, and one not set, are not.
+    #[test]
+    fn a_keep_that_leaves_the_host_less_than_it_should_keep_is_said_with_both_figures() {
+        let put_away = |keep| PutAway {
+            file: "/var/lib/virtax/put-away".into(),
+            size: Size(8 * GIB),
+            keep,
+        };
+        assert_eq!(
+            too_little_left(&put_away(Some(Size(3 * GIB))), 4 * GIB),
+            Some((GIB, 2 * GIB)),
+            "public 3010's host"
+        );
+        assert_eq!(
+            too_little_left(&put_away(Some(Size(62 * GIB))), 64 * GIB),
+            Some((2 * GIB, 4 * GIB)),
+            "a sixteenth of 64 GiB is the larger"
+        );
+        assert_eq!(
+            too_little_left(&put_away(Some(Size(2 * GIB))), 4 * GIB),
+            None
+        );
+        assert_eq!(
+            too_little_left(&put_away(Some(Size(6 * GIB))), 4 * GIB),
+            Some((0, 2 * GIB))
+        );
+        assert_eq!(
+            too_little_left(&put_away(None), 4 * GIB),
+            None,
+            "reckoned, not set"
+        );
+    }
+
+    /// The worker says it in the installer's words and figures.
+    #[test]
+    fn a_keep_that_leaves_too_little_is_said_as_the_installer_says_it() {
+        let put_away = PutAway {
+            file: "/var/lib/virtax/put-away".into(),
+            size: Size(8 * GIB),
+            keep: Some(Size(96 * GIB)),
+        };
+        assert_eq!(
+            too_little_said(&put_away, 100 * GIB).as_deref(),
+            Some(
+                "[own] put_away.keep is 96 GiB on a host with 100 GiB of memory, which leaves the host less than the 6.3 GiB it needs for itself (2 GiB, or a sixteenth of its memory where that is more): give it a keep of at most 93.7 GiB, or leave keep unset; the worker starts all the same"
+            )
+        );
+    }
+
     #[test]
     fn a_worker_s_own_configuration_says_where_and_how_much_memory_is_put_away() {
         let put_away = |line: &str| -> Result<Option<PutAway>, toml::de::Error> {
@@ -518,9 +631,10 @@ mod in_memory_tests {
     use super::*;
 
     #[test]
-    fn tmpfs_and_ramfs_are_told_by_their_type_and_no_other_is() {
+    fn tmpfs_ramfs_and_hugetlbfs_are_told_by_their_type_and_no_other_is() {
         assert_eq!(memory_file_system(0x0102_1994), Some("tmpfs"));
         assert_eq!(memory_file_system(0x8584_58f6), Some("ramfs"));
+        assert_eq!(memory_file_system(0x9584_58f6), Some("hugetlbfs"));
         for disk in [0xef53_u64, 0x5846_5342, 0x9123_683e] {
             assert_eq!(
                 memory_file_system(disk),

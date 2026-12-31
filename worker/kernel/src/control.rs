@@ -7,9 +7,9 @@ use virtax_machine::{Bytes, HostFile};
 
 use crate::abi::{self, Plain};
 use crate::failures::{
-    CreateFailure, Error, ExportFailure, ForgetFailure, FreezeFailure, LayerExists, LayerInUse,
-    LayerIncomplete, MergeFailure, NoRoom, NoSuchLayer, NoSuchRegion, NotShared, NotTogether,
-    RegionInUse, RemoveFailure, Unencodable, WriteFailure, unknown,
+    CreateFailure, Error, ExportFailure, ForgetFailure, FreezeFailure, InMemory, LayerExists,
+    LayerInUse, LayerIncomplete, MergeFailure, NoRoom, NoSuchLayer, NoSuchRegion, NotShared,
+    NotTogether, RegionInUse, RemoveFailure, Unencodable, WriteFailure, unknown,
 };
 use crate::names::{MemoryLayerName, MemoryName, RegionName, decoded};
 use crate::pages::{Pages, counted, listed};
@@ -495,11 +495,14 @@ impl Control {
         })
     }
 
+    /// Puts pages away into `into` beyond `keep`, or turns putting away off
+    /// (no file); a file on a file system that keeps its files in memory is
+    /// refused, and the put-away is left as it was.
     pub fn put_away(
         &self,
         into: Option<&HostFile>,
         keep: Option<Bytes>,
-    ) -> Result<Keeping, Error<Unencodable>> {
+    ) -> Result<Result<Keeping, InMemory>, Error<Unencodable>> {
         let mut argument = abi::PutAway::zeroed();
         if let Some(file) = into {
             argument.into = path(file).map_err(Error::Failed)?;
@@ -507,9 +510,13 @@ impl Control {
         argument.keep = keep.map_or(u64::MAX, |keep| keep.0);
         // SAFETY: the argument is the struct this ioctl takes, and lives through the call.
         unsafe { abi::put_away(self.0.as_raw_fd(), &mut *argument) }.map_err(io::Error::from)?;
-        Ok(Keeping {
-            keeping: (argument.keeping != u64::MAX).then_some(Bytes(argument.keeping)),
-            room: Bytes(argument.room),
+        Ok(match argument.failure {
+            abi::NONE => Ok(Keeping {
+                keeping: (argument.keeping != u64::MAX).then_some(Bytes(argument.keeping)),
+                room: Bytes(argument.room),
+            }),
+            abi::IN_MEMORY if let Some(file) = into => Err(InMemory { file: file.clone() }),
+            other => return Err(unknown(other).into()),
         })
     }
 

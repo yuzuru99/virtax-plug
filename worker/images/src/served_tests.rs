@@ -335,7 +335,14 @@ fn a_config() -> serde_json::Value {
 
 fn converted(image: &ImageName, digest: &ImageDigest) -> Result<Converted, ImageError> {
     let mut disk = super::tests::Memory(Vec::new());
-    convert(image, digest, None, &known(image), &mut disk)
+    convert(
+        image,
+        digest,
+        None,
+        &known(image),
+        &std::env::temp_dir(),
+        &mut disk,
+    )
 }
 
 #[test]
@@ -451,6 +458,7 @@ fn an_index_gives_each_architecture_its_own_variant_and_either_is_made_on_any_ho
         None,
         &reach,
         Architecture::Arm64,
+        &std::env::temp_dir(),
         &mut disk,
     )
     .expect("a disk of arm64's variant is made, whatever this host is");
@@ -486,7 +494,16 @@ fn an_image_of_one_manifest_for_another_architecture_is_refused_in_the_specs_wor
             }
             Architecture::Arm64 => {
                 let mut disk = super::tests::Memory(Vec::new());
-                convert_for(&image, &digest, None, &known(&image), asked, &mut disk).map(|_| ())
+                convert_for(
+                    &image,
+                    &digest,
+                    None,
+                    &known(&image),
+                    asked,
+                    &std::env::temp_dir(),
+                    &mut disk,
+                )
+                .map(|_| ())
             }
         };
         assert!(
@@ -747,6 +764,7 @@ fn a_layer_the_registry_sends_to_a_presigned_url_fails_in_words_without_its_sign
                     None,
                     &reach,
                     Architecture::of_this_host(),
+                    &std::env::temp_dir(),
                     go::Bounds {
                         stall,
                         unpacked: go::Unpacked::Whole,
@@ -762,6 +780,7 @@ fn a_layer_the_registry_sends_to_a_presigned_url_fails_in_words_without_its_sign
                     None,
                     &reach,
                     Architecture::of_this_host(),
+                    &std::env::temp_dir(),
                     stall,
                     &mut super::tests::Memory(Vec::new()),
                 ),

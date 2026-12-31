@@ -547,6 +547,10 @@ pub struct LayerStore {
     /// Set while a drop lets go of local copies: a chunk that comes whole is
     /// handed to its readers and not kept.
     dropping: std::sync::atomic::AtomicBool,
+    /// Set for good once the store is let go of by an open that will not be:
+    /// nothing fetched is kept in its dir from then on, as that dir may hold
+    /// another copy of the layer by then.
+    closed: std::sync::atomic::AtomicBool,
     writer: Keeping,
     /// Set once a sync of this copy failed, for the life of the process: the
     /// kernel says a failed writeback once and marks its pages clean, so a
@@ -1009,6 +1013,7 @@ impl LayerStore {
             fetching: Mutex::new(HashMap::new()),
             fetched: Condvar::new(),
             dropping: std::sync::atomic::AtomicBool::new(false),
+            closed: std::sync::atomic::AtomicBool::new(false),
             sync_failed: std::sync::atomic::AtomicBool::new(false),
             failed_parts: Mutex::new(std::collections::BTreeSet::new()),
             failed_unkept: std::sync::OnceLock::new(),
@@ -2077,6 +2082,22 @@ impl LayerStore {
                 .contains(&self.ordinal(at))
     }
 
+    /// Whether `len` bytes from `at`, of the copy's own log, lie in a part
+    /// whose sync failed: what of them the pool has, and only that, can be
+    /// trusted.
+    pub(super) fn failed_in(&self, at: u64, len: u64) -> bool {
+        if len == 0 || at < self.local_from() || !self.sync_failed() {
+            return false;
+        }
+        let (first, last) = (self.ordinal(at), self.ordinal(at + len - 1));
+        self.failed_parts
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .range(first..=last)
+            .next()
+            .is_some()
+    }
+
     /// Reads `into` from the pool's place of the log at `at`, kept nowhere.
     fn read_pooled(&self, at: u64, into: &mut [u8]) -> Result<(), StoreError> {
         let place = self
@@ -2261,7 +2282,10 @@ impl LayerStore {
                 store: Arc::clone(self),
                 fetch: Arc::clone(fetch),
             };
-            if self.dropping.load(Ordering::Acquire) || self.writer.offer(stored).is_err() {
+            if self.dropping.load(Ordering::Acquire)
+                || self.closed.load(Ordering::Acquire)
+                || self.writer.offer(stored).is_err()
+            {
                 self.fetch_ended(fetch);
             }
         }
@@ -2281,6 +2305,12 @@ impl LayerStore {
         #[cfg(feature = "testing")]
         if let Some(wait) = keeps_slowly_here(&self.dir) {
             std::thread::sleep(wait);
+        }
+        if self.closed.load(Ordering::Acquire) {
+            for fetch in fetches {
+                self.fetch_ended(fetch);
+            }
+            return vec![false; fetches.len()];
         }
         let written: Vec<Option<u32>> = fetches
             .iter()
@@ -2336,6 +2366,15 @@ impl LayerStore {
     /// `readers` lock across it, so no read starts a fetch while it waits and
     /// after: a caller without that lock would let a keeper write a chunk into
     /// a file the drop has set aside, and record it kept.
+    /// Closes the store for good to anything fetched, and waits until what
+    /// was fetched before is kept or let go: from then on nothing of it is
+    /// written in its dir, for an open that will not be, whose dir is
+    /// removed and may hold this worker's own copy again after.
+    pub fn close(&self) {
+        self.closed.store(true, Ordering::Release);
+        self.fetches_ended();
+    }
+
     pub fn fetches_ended(&self) {
         let Ok(mut fetching) = self.fetching.lock() else {
             return;
@@ -2573,6 +2612,59 @@ mod tests {
         if let Some(hook) = BETWEEN.with(|between| between.borrow_mut().take()) {
             hook();
         }
+    }
+
+    /// A store closed by an open that will not be keeps nothing fetched in
+    /// its dir from then on: a fetch waiting to be kept as it is closed, and
+    /// one begun after, leave the dir as it was, which may hold this
+    /// worker's own copy of the layer again by then.
+    #[test]
+    fn a_closed_store_keeps_nothing_it_fetched() {
+        let root = tempfile::tempdir().expect("a temporary directory");
+        let bytes: Vec<u8> = (0..1u32 << 20).map(|at| (at % 251) as u8 + 1).collect();
+        let (kept, _queue) = Keeping::new(u64::MAX);
+        let (store, _pool) = pooled_store(root.path(), kept.clone(), &bytes);
+        let dir = store.dir().to_path_buf();
+        let before = files_in(&dir);
+        let mut read = vec![0; 4096];
+        store.read(0, &mut read).expect("a read from the pool");
+        let waiting = kept
+            .next(Duration::from_secs(5))
+            .expect("the fetched chunk waits to be kept");
+        let closing = {
+            let store = Arc::clone(&store);
+            std::thread::spawn(move || store.close())
+        };
+        std::thread::sleep(Duration::from_millis(100));
+        let _ = waiting.store.keep(&waiting.fetch);
+        closing.join().expect("the close ends once the fetch has");
+        store
+            .read(store.chunk, &mut read)
+            .expect("a read after the close, from the pool");
+        if let Some(late) = kept.next(Duration::from_millis(300)) {
+            let _ = late.store.keep(&late.fetch);
+        }
+        assert_eq!(
+            files_in(&dir),
+            before,
+            "nothing kept in the dir after the close"
+        );
+    }
+
+    fn files_in(dir: &Path) -> Vec<(String, u64)> {
+        let mut files: Vec<(String, u64)> = fs::read_dir(dir)
+            .map(|entries| {
+                entries
+                    .filter_map(Result::ok)
+                    .map(|entry| {
+                        let len = entry.metadata().map_or(0, |metadata| metadata.len());
+                        (entry.file_name().to_string_lossy().into_owned(), len)
+                    })
+                    .collect()
+            })
+            .unwrap_or_default();
+        files.sort();
+        files
     }
 
     /// A chunk whose fetch begins while a drop forgets what was kept, and

@@ -780,3 +780,172 @@ async fn a_machine_captured_while_paused_and_resumed_later_counts_none_of_the_pa
         tokio::task::spawn_blocking(move || drop(vm)).await.unwrap();
     }
 }
+
+/// What each drawer in a machine drew first after its generation id changed,
+/// by processor and by the draw's place in its own count: as `/draw` writes
+/// them when it is asked.
+async fn first_draws(
+    vm: &Vm,
+    console: &mut Console,
+    processors: usize,
+) -> std::collections::BTreeMap<(usize, u64), u64> {
+    type_line(vm, "kill -USR1 $(pidof draw)").await;
+    for _ in 0..processors {
+        console.wait("virtax-draw-end").await;
+    }
+    let seen = console
+        .seen
+        .lock()
+        .expect("the lock is not poisoned")
+        .clone();
+    seen.lines()
+        .filter_map(|line| {
+            let mut words = line.trim().strip_prefix("virtax-draw ")?.split_whitespace();
+            let processor = words.next()?.parse().ok()?;
+            let count = words.next()?.parse().ok()?;
+            let value = u64::from_str_radix(words.next()?, 16).ok()?;
+            Some(((processor, count), value))
+        })
+        .collect()
+}
+
+/// Two machines carried on from one point never draw the same random
+/// number, not even the first one: a program drawing on every processor all
+/// along draws, in each machine, numbers no other machine from that point
+/// draws. Every copy's first draws after its generation id changed are
+/// compared with every other copy's. Also says how long each start took.
+///
+/// Its draws begin after the generation id changed, so it leaves out the two
+/// draws the guest's spec leaves open: one under way when the point was
+/// taken, and the kernel's own on the first processor before it gives way.
+///
+/// Before the first processor ran alone: 70,294 numbers drawn twice in 24
+/// copies on x86-64 (a nested KVM), 43,840 on arm64 (bare metal), every one
+/// of the first 256 on processor 1 the same in every pair. Since: none, on
+/// both. The first ran alone, until its guest rang, 5.4 ms at the median and
+/// 13.5 ms at most of 34 starts on that x86-64, 1.57 ms and 1.71 ms of 44 on
+/// arm64; the 20 ms bound let none of the 78 go on unrung.
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "boots a machine with the guest module: needs root, KVM and VIRTAX_TRY_KERNEL, VIRTAX_TRY_ROOT and VIRTAX_TRY_ASLEEP"]
+async fn machines_carried_on_from_one_point_never_draw_the_same_number_first() {
+    virtax_program::logs();
+    let copies: usize = std::env::var("VIRTAX_TRY_COPIES")
+        .ok()
+        .and_then(|copies| copies.parse().ok())
+        .unwrap_or(24);
+    let machine = Try::new();
+    let processors = usize::try_from(machine.machine.cpus).expect("a count");
+    let (vm, mut console) = machine.start(None, false).await;
+    loaded(&vm, &mut console).await;
+    type_line(
+        &vm,
+        &format!("for p in $(seq 0 {}); do /draw $p & done", processors - 1),
+    )
+    .await;
+    console
+        .run(&vm, "sleep 1; pidof draw | wc -w", "drawing")
+        .await;
+    let _ = vm.pause();
+    let state = saved(&vm);
+    let point = machine.copy_of_memory();
+    tokio::task::spawn_blocking(move || drop(vm)).await.unwrap();
+
+    let mut drawn: Vec<std::collections::BTreeMap<(usize, u64), u64>> = Vec::new();
+    let mut took = Vec::new();
+    for copy in 0..copies {
+        let Backing::File(file) = &point else {
+            panic!("the point's memory is a file")
+        };
+        let memory =
+            memory::plain(file.metadata().expect("its size").len()).expect("memory is made");
+        let mut from = &**file;
+        std::io::Seek::seek(&mut from, std::io::SeekFrom::Start(0)).expect("the point's start");
+        std::io::copy(&mut from, &mut &memory).expect("the memory is copied");
+        let began = Instant::now();
+        let (vm, mut console) = machine
+            .start_on(Backing::File(Arc::new(memory)), Some(state.clone()), false)
+            .await;
+        took.push(began.elapsed());
+        console.wait(TOLD).await;
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        let first = first_draws(&vm, &mut console, processors).await;
+        println!(
+            "\nvirtax-try: copy {copy} started in {:?} and drew {} numbers after its generation changed",
+            took[copy],
+            first.len()
+        );
+        assert!(
+            !first.is_empty(),
+            "copy {copy} drew nothing after its generation changed"
+        );
+        drawn.push(first);
+        tokio::task::spawn_blocking(move || drop(vm)).await.unwrap();
+    }
+    let mut same = Vec::new();
+    for (one, ones) in drawn.iter().enumerate() {
+        let values: std::collections::BTreeSet<u64> = ones.values().copied().collect();
+        for (other, others) in drawn.iter().enumerate().skip(one + 1) {
+            for ((processor, count), value) in others {
+                if values.contains(value) {
+                    same.push(format!("copies {one} and {other}: {value:#018x} (processor {processor}, draw {count})"));
+                }
+            }
+        }
+    }
+    let mean = took.iter().sum::<Duration>() / u32::try_from(took.len()).unwrap();
+    println!(
+        "virtax-try: {copies} copies started in {mean:?} on average ({:?} at least, {:?} at most); {} numbers drawn twice",
+        took.iter().min().unwrap(),
+        took.iter().max().unwrap(),
+        same.len()
+    );
+    assert!(same.is_empty(), "drawn by two copies: {}", same.join("; "));
+}
+
+/// How long a machine carried on from a point takes, from its start until
+/// its init is told: what a wake costs, said for the copies it starts.
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "boots a machine with the guest module: needs root, KVM and VIRTAX_TRY_KERNEL, VIRTAX_TRY_ROOT and VIRTAX_TRY_ASLEEP"]
+async fn a_machine_carried_on_from_a_point_is_told_soon_after_it_starts() {
+    virtax_program::logs();
+    let copies: usize = std::env::var("VIRTAX_TRY_COPIES")
+        .ok()
+        .and_then(|copies| copies.parse().ok())
+        .unwrap_or(10);
+    let machine = Try::new();
+    let (vm, mut console) = machine.start(None, false).await;
+    loaded(&vm, &mut console).await;
+    let _ = vm.pause();
+    let state = saved(&vm);
+    let point = machine.copy_of_memory();
+    tokio::task::spawn_blocking(move || drop(vm)).await.unwrap();
+    let mut took = Vec::new();
+    for copy in 0..copies {
+        let Backing::File(file) = &point else {
+            panic!("the point's memory is a file")
+        };
+        let memory =
+            memory::plain(file.metadata().expect("its size").len()).expect("memory is made");
+        let mut from = &**file;
+        std::io::Seek::seek(&mut from, std::io::SeekFrom::Start(0)).expect("the point's start");
+        std::io::copy(&mut from, &mut &memory).expect("the memory is copied");
+        let began = Instant::now();
+        let (vm, mut console) = machine
+            .start_on(Backing::File(Arc::new(memory)), Some(state.clone()), false)
+            .await;
+        console.wait(TOLD).await;
+        took.push(began.elapsed());
+        println!(
+            "\nvirtax-try: copy {copy} was told {:?} after its start",
+            took[copy]
+        );
+        tokio::task::spawn_blocking(move || drop(vm)).await.unwrap();
+    }
+    took.sort();
+    println!(
+        "virtax-try: {copies} copies told {:?} after their start at the median ({:?} at least, {:?} at most)",
+        took[took.len() / 2],
+        took[0],
+        took[took.len() - 1]
+    );
+}

@@ -1620,12 +1620,20 @@ impl Built {
             ),
             false => refill::Refill::idle(helper),
         });
-        let processors = Processors::start(gate, vcpus, buses.clone(), endings)?;
-        steps.mark("started");
+        // A machine carried on is told before any of its processors runs, and
+        // one whose guest module takes the new randomness itself runs its
+        // first processor alone until it has: no other draws a number of the
+        // point's meanwhile.
         if how == How::Carried {
+            if kernel && comeback::knows(&guest, comeback::KNOWS_RESEEDS)? {
+                gate.first_alone();
+                hotplug.until_taken(Arc::clone(&gate));
+            }
             arch::tell(&vm, &hotplug, &fittings.boot, comeback::known(&guest)?)
                 .context("cannot tell the machine it was carried on")?;
         }
+        let processors = Processors::start(gate, vcpus, buses.clone(), endings)?;
+        steps.mark("started");
         if how != How::Booted {
             let mut changed: Vec<usize> = lock(&root)
                 .stale()
@@ -1731,6 +1739,12 @@ impl Built {
 /// A machine built with all but its state, held until it is restored: what a
 /// vmm keeps for a machine on its way to it.
 pub struct Prepared(Built);
+
+/// A register of a machine's state that this host's KVM does not take, named:
+/// no state of the machine runs on this host as it is.
+#[derive(Debug, thiserror::Error)]
+#[error("this host does not take the machine's {0}")]
+pub struct NotTaken(pub String);
 
 /// Why a prepared machine was not restored.
 pub enum NotRestored {

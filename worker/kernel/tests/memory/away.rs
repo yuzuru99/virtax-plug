@@ -125,7 +125,12 @@ fn ordered(
             {
                 std::thread::sleep(Duration::from_millis(10));
             }
-            answer => return answer.map(|_| ()),
+            // A file in memory is refused: away_directory() never gives one.
+            answer => {
+                return answer.map(|told| {
+                    told.expect("the file is on a disk");
+                });
+            }
         }
     }
 }
@@ -644,6 +649,163 @@ fn pages_go_out_and_come_back_fast_with_little_of_the_file_in_the_host_cache_at_
         cached_out.both,
         cached_back.both
     );
+}
+
+/// A directory on a file system that keeps its files in memory: the try
+/// directory when it is a tmpfs (the rig's /tmp), else a tmpfs of the test's
+/// own, mounted under /var/tmp and unmounted when it goes.
+struct InMemoryDirectory {
+    path: PathBuf,
+    mounted: bool,
+}
+
+impl InMemoryDirectory {
+    fn made() -> Self {
+        let try_directory = crate::common::try_directory();
+        if crate::common::in_memory(&try_directory) {
+            let path = try_directory.join(format!("virtax-in-memory-{}", std::process::id()));
+            std::fs::create_dir_all(&path).expect("the test machine can do this");
+            return Self {
+                path,
+                mounted: false,
+            };
+        }
+        let path = PathBuf::from(format!("/var/tmp/virtax-in-memory-{}", std::process::id()));
+        std::fs::create_dir_all(&path).expect("the test machine can do this");
+        mount("tmpfs", &path, "tmpfs", "size=256m").expect("a tmpfs is mounted");
+        Self {
+            path,
+            mounted: true,
+        }
+    }
+
+    /// A hugetlbfs of the test's own beside the tmpfs, when the kernel has
+    /// one: its files are memory, and take no write.
+    fn huge(&self) -> Option<PathBuf> {
+        let huge = self.path.join("huge");
+        std::fs::create_dir_all(&huge).expect("the test machine can do this");
+        match mount("hugetlbfs", &huge, "hugetlbfs", "") {
+            Ok(()) => Some(huge),
+            Err(error) => {
+                eprintln!("virtax-try: no hugetlbfs here ({error}): a file on one is not tried");
+                None
+            }
+        }
+    }
+
+    /// An overlayfs whose upper directory is on this tmpfs, when the kernel
+    /// has overlayfs (the rig's stock kernel has it as a module it does not
+    /// load): its files' data is on the tmpfs.
+    fn overlay(&self) -> Option<PathBuf> {
+        for part in ["lower", "upper", "work", "merged"] {
+            std::fs::create_dir_all(self.path.join(part)).expect("the test machine can do this");
+        }
+        let options = format!(
+            "lowerdir={},upperdir={},workdir={}",
+            self.path.join("lower").display(),
+            self.path.join("upper").display(),
+            self.path.join("work").display()
+        );
+        let merged = self.path.join("merged");
+        match mount("overlay", &merged, "overlay", &options) {
+            Ok(()) => Some(merged),
+            Err(error) => {
+                eprintln!(
+                    "virtax-try: no overlayfs here ({error}): the overlay over a tmpfs is not tried"
+                );
+                None
+            }
+        }
+    }
+}
+
+impl Drop for InMemoryDirectory {
+    fn drop(&mut self) {
+        for mounted in ["merged", "huge"] {
+            let mounted = self.path.join(mounted);
+            if let Ok(name) = std::ffi::CString::new(mounted.as_os_str().as_encoded_bytes()) {
+                // SAFETY: a NUL-terminated path; an umount of what is not mounted fails harmlessly.
+                unsafe { libc::umount2(name.as_ptr(), libc::MNT_DETACH) };
+            }
+        }
+        if self.mounted
+            && let Ok(name) = std::ffi::CString::new(self.path.as_os_str().as_encoded_bytes())
+        {
+            // SAFETY: a NUL-terminated path the test mounted.
+            unsafe { libc::umount2(name.as_ptr(), libc::MNT_DETACH) };
+        }
+        let _ = std::fs::remove_dir_all(&self.path);
+    }
+}
+
+fn mount(source: &str, target: &std::path::Path, kind: &str, options: &str) -> std::io::Result<()> {
+    let cstring = |text: &[u8]| std::ffi::CString::new(text).expect("no NUL");
+    let (source, target, kind, options) = (
+        cstring(source.as_bytes()),
+        cstring(target.as_os_str().as_encoded_bytes()),
+        cstring(kind.as_bytes()),
+        cstring(options.as_bytes()),
+    );
+    // SAFETY: NUL-terminated strings that outlive the call.
+    match unsafe {
+        libc::mount(
+            source.as_ptr(),
+            target.as_ptr(),
+            kind.as_ptr(),
+            0,
+            options.as_ptr().cast(),
+        )
+    } {
+        0 => Ok(()),
+        _ => Err(std::io::Error::last_os_error()),
+    }
+}
+
+/// The module itself refuses to put pages away into a file whose file system
+/// keeps its files in memory (a tmpfs, a hugetlbfs, and an overlayfs whose
+/// file is on a tmpfs),
+/// whoever orders it, and leaves the put-away under way as it was: the file,
+/// its room and its keep.
+#[test]
+#[ignore = "needs root and the host module loaded"]
+fn a_put_away_file_on_a_file_system_in_memory_is_refused_and_what_was_under_way_is_left() {
+    let control = crate::common::open().unwrap();
+    let disk = File::made("kept", 64 * MIB);
+    let _away = put_away(&control, &disk, 256 * MIB);
+    let before = held(&control);
+    assert!(before.room.0 > 0, "the disk's file gives room");
+    let memory = InMemoryDirectory::made();
+    let mut files = vec![memory.path.join("away")];
+    files.extend(memory.huge().map(|huge| huge.join("away")));
+    files.extend(memory.overlay().map(|merged| merged.join("away")));
+    for path in files {
+        std::fs::File::create(&path)
+            .and_then(|file| file.set_len(64 * MIB))
+            .expect("the test machine can do this");
+        let host = HostFile::from(path.clone());
+        let answer = control
+            .put_away(Some(&host), Some(Bytes(16 * MIB)))
+            .expect("the module answers");
+        assert_eq!(
+            answer,
+            Err(virtax_host_module::InMemory { file: host }),
+            "{} is refused: its pages would never leave memory",
+            path.display()
+        );
+        let after = held(&control);
+        assert_eq!(
+            (after.room, after.put_away),
+            (before.room, before.put_away),
+            "the put-away into the disk's file goes on as it was"
+        );
+        let _ = std::fs::remove_file(&path);
+    }
+    // Its keep too: ordered again into the same file, nothing else changes.
+    let kept = control
+        .put_away(Some(&disk.host()), None)
+        .expect("the module answers")
+        .expect("the disk's file is taken");
+    assert_eq!(kept.room, before.room, "still the disk's file");
 }
 
 #[test]
@@ -2134,7 +2296,7 @@ fn with_the_file_full_the_module_answers_held_at_once_while_a_fault_waits_for_ro
             asked += 1;
         }
         stop.store(true, Ordering::Release);
-        control.put_away(Some(&host), None).unwrap();
+        control.put_away(Some(&host), None).unwrap().unwrap();
         filler.join().unwrap();
         (worst, asked, now)
     });
@@ -2671,6 +2833,9 @@ pub(crate) fn test_hooks() {
     hook("hold_writebacks");
     hook("hold_reads");
     hook("steer_slot");
+    hook("as_loaded_anew");
+    hook("failed_batches");
+    hook("zaps");
     hook("hold_listed");
     hook("vmalloc_heap");
     hook("probe_stack");
@@ -3289,7 +3454,7 @@ fn with_the_file_full_a_fault_waits_for_room_only_for_the_memory_it_takes() {
         }
         let write_waited = !writer.is_finished();
         stop.store(true, Ordering::Release);
-        control.put_away(Some(&host), None).unwrap();
+        control.put_away(Some(&host), None).unwrap().unwrap();
         filler.join().unwrap();
         assert_eq!(
             reader.join().unwrap(),
@@ -3671,4 +3836,170 @@ fn an_export_leaves_the_modules_other_calls_answered_while_it_reads_a_page_put_a
     removed(&control, vec![(frozen, mapping)]);
     forgotten(&control, [&shared]);
     drop(away);
+}
+
+/// Lets the batch the test holds go, and turns the put-away off, when the
+/// test ends, by a panic too.
+struct Undone<'a> {
+    control: &'a Control,
+    hold: PathBuf,
+}
+
+impl Drop for Undone<'_> {
+    fn drop(&mut self) {
+        let _ = std::fs::write(&self.hold, "0\n");
+        if std::thread::panicking() {
+            let _ = ordered(self.control, None, None);
+        }
+    }
+}
+
+/// What the module's tests read of how many batches it told as failed.
+fn failed_batches() -> u64 {
+    std::fs::read_to_string(hook("failed_batches"))
+        .expect("the module says it")
+        .trim()
+        .parse()
+        .expect("a number")
+}
+
+/// A batch whose write-back fails on the disk learns of it itself, whatever
+/// else reads the put-away file meanwhile: here a read of another machine's
+/// pages put away, through the direct reader, while the failed batch waits
+/// to be finished (the read's own write-back of the file's dirty pages
+/// answers with the file's error flags and clears them). Its machine's pages
+/// go back in memory and none is lost; on a module that took its failure
+/// from those flags, the batch's slots counted as written, and the machine
+/// read there what its slots held before: here the pages of a machine
+/// removed before, whose slots it was given.
+#[test]
+#[ignore = "needs root and the host module loaded"]
+fn a_failed_write_back_is_learned_by_its_batch_whatever_a_bring_reads_meanwhile() {
+    test_hooks();
+    const D: u64 = 256;
+    const A: u64 = 2048;
+    const B: u64 = 1024;
+    const SLACK: u64 = 64;
+    // The away thread's margin under a keep this small (Away.zig `margin`).
+    const MARGIN: u64 = 2048;
+    let run = std::process::id();
+    let control = crate::common::open().unwrap();
+    let mut disk = crate::flaky::Flaky::made("write-errors", (D + A + SLACK) * PAGE);
+    let said = |step: &str| {
+        println!(
+            "virtax-try: {step}: {:?}, {} batches told as failed",
+            held(&control),
+            failed_batches()
+        );
+    };
+    let read_out = |region: &virtax_host_module::RegionName, pages: u64| {
+        let mut read = vec![0u8; usize::try_from(pages * PAGE).unwrap()];
+        control
+            .read(
+                region,
+                virtax_host_module::Pages {
+                    from: Bytes(0),
+                    size: Bytes(pages * PAGE),
+                },
+                &mut read,
+            )
+            .expect("the module answers")
+            .expect("the region is there");
+        read
+    };
+    let page = |read: &[u8], index: u64| {
+        let at = usize::try_from(index * PAGE).unwrap();
+        read[at..at + usize::try_from(PAGE).unwrap()].to_vec()
+    };
+    // D's pages go to the disk first, alone: its slots are the disk's first.
+    let (d_region, d_mapping) = mapped(&control, D, &[], &format!("errors-d-{run}"));
+    for index in 0..D {
+        fill(&d_mapping, 1, index);
+    }
+    ordered(&control, Some(&disk.host()), Some(Bytes(SLACK * PAGE))).expect("the disk is taken");
+    settled(&control, Asked::PutAway((D - SLACK) * PAGE));
+    let keep = Bytes((B + SLACK + MARGIN) * PAGE);
+    ordered(&control, Some(&disk.host()), Some(keep)).expect("the disk is taken");
+    said("D put away");
+    // Then A's, written beyond what may be held, while B stays in memory.
+    let (a_region, a_mapping) = mapped(&control, A, &[], &format!("errors-a-{run}"));
+    let (b_region, b_mapping) = mapped(&control, B, &[], &format!("errors-b-{run}"));
+    for index in 0..A {
+        fill(&a_mapping, 2, index);
+    }
+    for index in 0..B {
+        fill(&b_mapping, 3, index);
+    }
+    settled(&control, Asked::PutAway((D + A - 2 * SLACK) * PAGE));
+    said("A put away");
+    // A goes, its slots free and its bytes left on the disk; past D's slots
+    // the disk refuses every write.
+    removed(&control, vec![(a_region, a_mapping)]);
+    disk.fail_from(D);
+    said("A removed, the disk refusing writes past D's slots");
+    let failed_before = failed_batches();
+    let hold = hook("hold_writebacks");
+    // Whatever ends the test, the hold is let go and the put-away turned off,
+    // so that no test after it meets a batch held for ever or the disk.
+    let _undone = Undone {
+        control: &control,
+        hold: hold.clone(),
+    };
+    std::fs::write(&hold, "1\n").expect("the module takes the test's hold");
+    // B's pages go out into A's slots, and the batch is held before it is
+    // finished, its write-back failed.
+    ordered(
+        &control,
+        Some(&disk.host()),
+        Some(Bytes((SLACK + MARGIN) * PAGE)),
+    )
+    .expect("the disk is taken");
+    let began = Instant::now();
+    while std::fs::read_to_string(&hold).unwrap().trim() != "2" {
+        assert!(
+            began.elapsed() < Duration::from_secs(10),
+            "a batch of B's pages is on its way"
+        );
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    std::thread::sleep(Duration::from_millis(200));
+    said("a batch of B's pages held, its write-back failed");
+    // Meanwhile D's pages are read straight from the disk.
+    let d_read = read_out(&d_region.name, D);
+    let d_wrong = (0..D)
+        .filter(|&index| !reads_as(&page(&d_read, index), 1, index))
+        .count();
+    disk.heal();
+    std::fs::write(&hold, "0\n").expect("the module takes the test's hold");
+    // B's pages are put away again, on a disk that takes them now, once the
+    // put-away has rested its second after the failure and is ordered again.
+    std::thread::sleep(Duration::from_millis(1200));
+    ordered(
+        &control,
+        Some(&disk.host()),
+        Some(Bytes((SLACK + MARGIN) * PAGE)),
+    )
+    .expect("the disk is taken");
+    settled(&control, Asked::PutAway((D + B - 2 * SLACK) * PAGE));
+    said("the disk healed, the batch let go");
+    let failed = failed_batches() - failed_before;
+    let b_read = read_out(&b_region.name, B);
+    let b_wrong = (0..B)
+        .filter(|&index| !reads_as(&page(&b_read, index), 3, index))
+        .count();
+    let b_as_a = (0..B)
+        .filter(|&index| (0..A).any(|of| reads_as(&page(&b_read, index), 2, of)))
+        .count();
+    println!(
+        "virtax-try: {failed} batches told as failed; B read {b_wrong} of {B} pages wrong, {b_as_a} of them A's; D read {d_wrong} wrong"
+    );
+    removed(&control, vec![(d_region, d_mapping), (b_region, b_mapping)]);
+    stop_putting_away(&control);
+    drop(disk);
+    assert_eq!(d_wrong, 0, "D's pages read right from the disk");
+    assert_eq!(
+        b_wrong, 0,
+        "no page of B lost: {b_as_a} read as the removed machine's"
+    );
+    assert!(failed > 0, "the batch whose write-back failed is told");
 }

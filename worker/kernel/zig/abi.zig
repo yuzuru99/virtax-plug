@@ -19,6 +19,7 @@ pub const Failure = enum(u32) {
     layer_incomplete = 8,
     not_together = 9,
     no_room = 10,
+    in_memory = 11,
 };
 
 pub const Is = enum(u32) {

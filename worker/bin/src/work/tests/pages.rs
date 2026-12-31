@@ -420,6 +420,7 @@ async fn the_pages_sent_straight_stand_in_place_of_the_layer_they_were_sent_from
                     shape,
                     boot,
                     taken: Some(crate::state::Taken {
+                        of: None,
                         on: "worker-0".into(),
                         state: Saved(Vec::new()),
                         memory: vec![Region {

@@ -468,7 +468,8 @@ fn tried(control: &Control, storage: &Storage, last: Last, attempt: u32) -> bool
         let now = control.held().expect("the test machine can do this");
         control
             .put_away(Some(&file.host()), Some(Bytes(now.in_memory.0 + KEEP / 2)))
-            .expect("the test machine can do this");
+            .expect("the test machine can do this")
+            .expect("the file is on a disk");
         std::thread::sleep(Duration::from_millis(1200));
         let first = laid(control, 1, OTHERS);
         waited("the first region put away in part", || {
@@ -486,7 +487,8 @@ fn tried(control: &Control, storage: &Storage, last: Last, attempt: u32) -> bool
         walking.join().expect("the walk ends");
         control
             .put_away(Some(&file.host()), Some(Bytes(KEEP)))
-            .expect("the test machine can do this");
+            .expect("the test machine can do this")
+            .expect("the file is on a disk");
         // The second region takes every slot left, any slot given back twice
         // among them.
         let (second, laid_second) = filled(control, 2, bytes + 4 * OTHERS);
