@@ -79,7 +79,7 @@ class AsyncFs:
         if length is not None:
             request.length = _given.uint64("length", length)
         _user(request, user)
-        return await self._wire.stream(READ, request, _read)
+        return await self._wire.stream(READ, request, _read, due=True)
 
     async def write(
         self,
@@ -114,7 +114,7 @@ class AsyncFs:
         """The entries of a directory inside the machine, one level."""
         request = fs_pb2.ListRequest(machine=ref(machine, "machine"), path=_path("path", path))
         _user(request, user)
-        return await self._wire.stream(LIST, request, lambda one: decode(Entry, one))
+        return await self._wire.stream(LIST, request, lambda one: decode(Entry, one), due=True)
 
     async def mkdir(
         self, machine: MachineRef, path: Path, *, mode: int | None = None, user: str | None = None

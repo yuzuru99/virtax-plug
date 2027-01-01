@@ -97,6 +97,11 @@ impl Shown {
         Self(values.into_iter().collect())
     }
 
+    /// No arm64 machine is shown VMX.
+    pub fn shows_vmx(&self) -> bool {
+        false
+    }
+
     /// Each thing this shows that `host` cannot, named so that a person can
     /// look it up; empty when `host` can show all of it.
     pub fn lacks(&self, host: &Self) -> Vec<String> {

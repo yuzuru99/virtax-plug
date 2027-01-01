@@ -252,3 +252,93 @@ fn a_leaf_of_an_operator_s_ca_with_no_key_identifier_is_taken_as_before() {
     let (strict, said) = verifies(directory.path(), &ca, leaf, true);
     eprintln!("strict: {strict}: {said}");
 }
+
+/// A leaf of `ca` as 0.1.29 and before signed it: naming no key of its
+/// authority, whatever the authority's certificate names.
+fn signed_before(ca: &Ca) -> String {
+    let signer = KeyPair::from_pem(ca.key.as_str()).expect("the CA's key");
+    let authority = Issuer::from_ca_cert_pem(ca.certificate.as_str(), signer).expect("the CA");
+    let key = KeyPair::generate().expect("a key");
+    let params = CertificateParams::new(vec![String::from("host.example")]).expect("params");
+    let leaf = params.signed_by(&key, &authority).expect("signed");
+    format!("{}{}", leaf.pem(), ca.certificate.as_str())
+}
+
+/// A certificate of a CA issuer, issued, with `chain`, long before its end.
+fn issued_with(chain: String) -> KeptCertificate {
+    KeptCertificate {
+        certificate: Some(Certificate {
+            id: String::from("crt_host"),
+            hostnames: vec![String::from("host.example")],
+            source: Some(certificate::Source::Issuer(certificate::FromIssuer {
+                issuer: String::from("own"),
+            })),
+            state: certificate::State::Issued as i32,
+            ..Default::default()
+        }),
+        chain,
+        ..Default::default()
+    }
+}
+
+/// A leaf the cluster's CA signed before it named the key, where the CA's
+/// certificate names its own, is wanted now, though far from its end: once,
+/// as the leaf issued anew names the key and is not wanted again.
+#[test]
+fn a_leaf_signed_before_it_named_the_ca_s_key_is_issued_anew_once() {
+    let ca = the_installer_s_ca();
+    let now = SystemTime::now();
+    let old = wanted(&issued_with(signed_before(&ca)), now).expect("wanted now");
+    assert!(
+        old.unnamed && !old.running_out && !old.asked && !old.failed,
+        "{old:?}"
+    );
+    assert!(old.only_unnamed());
+    let mut asking = Asking::default();
+    assert!(asking.tried_now("crt_host", old), "issued anew at once");
+    let (chain, _, _) = issued(&ca, &[String::from("host.example")]).expect("issued");
+    assert_eq!(
+        wanted(&issued_with(chain), now),
+        None,
+        "the new leaf is not wanted again"
+    );
+}
+
+/// A leaf of a CA whose certificate names no key of its own is never wanted
+/// for the key: a leaf issued anew would come out the same.
+#[test]
+fn a_leaf_of_a_ca_that_names_no_key_is_never_issued_anew_for_it() {
+    let directory = tempfile::tempdir().expect("a directory");
+    let Some(ca) = openssl_ca(directory.path(), false) else {
+        eprintln!("no openssl here: the operator's CA is not made");
+        return;
+    };
+    let now = SystemTime::now();
+    assert_eq!(wanted(&issued_with(signed_before(&ca)), now), None);
+    let (chain, _, _) = issued(&ca, &[String::from("host.example")]).expect("issued");
+    assert_eq!(wanted(&issued_with(chain), now), None);
+}
+
+/// A leaf wanted only as one that names no key of its authority is got anew
+/// of a CA issuer alone: one whose issuer left the configuration is passed
+/// over, nothing said of it (no failure written on a certificate that
+/// serves), and so is any wanted for another reason never.
+#[test]
+fn a_leaf_wanted_only_for_its_authority_s_key_is_got_anew_of_a_ca_issuer_alone() {
+    let ca = the_installer_s_ca();
+    let old = wanted(&issued_with(signed_before(&ca)), SystemTime::now()).expect("wanted");
+    let by_the_ca = configuration::Issuer::Ca(ca);
+    assert!(
+        !passed_over(Some(&by_the_ca), old),
+        "a CA issuer gets it anew"
+    );
+    assert!(passed_over(None, old), "an issuer gone: passed over");
+    let running_out = Wanted {
+        running_out: true,
+        ..old
+    };
+    assert!(
+        !passed_over(None, running_out),
+        "wanted for more than the key"
+    );
+}

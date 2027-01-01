@@ -391,6 +391,7 @@ impl<C: Cluster, P: Processes> Hand<C, P> {
                 running.phase = Phase::Paused;
             }
             crate::waiting::over(id, crate::waiting::Source::Moved);
+            super::taken_back(&self.shared.left_without, id);
             super::lock(&self.shared.brought_back).insert(id.clone());
             tracing::info!(%id, %to, "the machine was brought back from {to}, which did not run it: its disks and packets are taken back here and it goes on as it is wanted");
         } else if ran.is_none() {
@@ -486,7 +487,7 @@ impl<C: Cluster, P: Processes> Hand<C, P> {
         if running.phase == Phase::Running {
             running
                 .orders
-                .pause(vmm::PauseRequest {})
+                .pause(vmm::PauseRequest { still: false })
                 .await
                 .map_err(refused("pause"))?;
         }
@@ -498,12 +499,15 @@ impl<C: Cluster, P: Processes> Hand<C, P> {
             .running
             .as_mut()
             .ok_or_else(|| anyhow!("it has no vmm on this worker"))?;
-        let state = running
-            .orders
-            .save(vmm::SaveRequest {})
-            .await
-            .map_err(refused("save"))?
-            .into_inner();
+        let asked = running.save_asked(true);
+        let without = asked.without_hypervisor;
+        let state = match running.orders.save(asked).await {
+            Ok(state) => {
+                super::saved_for_a_move(running, &self.shared.left_without, id, without);
+                state.into_inner()
+            }
+            Err(status) => return Err(running.save_refused(id, status)),
+        };
         let saved = still.elapsed();
         let (now_built, lost) = self.as_built_and_lost().await;
         if !lost.is_empty() {
@@ -956,11 +960,16 @@ impl<C: Cluster, P: Processes> Hand<C, P> {
             .running
             .as_mut()
             .ok_or_else(|| anyhow!("it has no vmm on this worker"))?;
-        let saved =
-            match tokio::time::timeout(left(), running.orders.save(vmm::SaveRequest {})).await {
-                Ok(saved) => saved.map_err(refused("save")),
-                Err(_) => Err(out_of_bound("its state")),
-            };
+        let asked = running.save_asked(true);
+        let without = asked.without_hypervisor;
+        let saved = match tokio::time::timeout(left(), running.orders.save(asked)).await {
+            Ok(Ok(saved)) => {
+                super::saved_for_a_move(running, &self.shared.left_without, id, without);
+                Ok(saved)
+            }
+            Ok(Err(status)) => Err(running.save_refused(id, status)),
+            Err(_) => Err(out_of_bound("its state")),
+        };
         let saved = match saved {
             Ok(saved) => saved.into_inner(),
             Err(error) => {

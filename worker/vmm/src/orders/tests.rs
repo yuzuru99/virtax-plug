@@ -578,7 +578,7 @@ async fn a_stop_or_start_in_the_instant_a_machine_ends_itself_waits_until_its_di
             .await
     });
     let paused = orders
-        .pause(Request::new(crate::proto::PauseRequest {}))
+        .pause(Request::new(crate::proto::PauseRequest::default()))
         .await
         .expect_err("a machine that is ending is not paused");
     assert!(
@@ -587,7 +587,7 @@ async fn a_stop_or_start_in_the_instant_a_machine_ends_itself_waits_until_its_di
         paused.message()
     );
     let saved = orders
-        .save(Request::new(crate::proto::SaveRequest {}))
+        .save(Request::new(crate::proto::SaveRequest::default()))
         .await
         .expect_err("a machine that is ending is not saved");
     assert!(saved.message().contains("is ending"), "{}", saved.message());
@@ -920,14 +920,81 @@ fn the_msrs_are_said_only_with_a_running_machine_s_build() {
         _ => None,
     };
     let mut plain = busy("leaf 0x7.0 Ebx 0x1");
-    with_msrs(&mut plain, Vec::new());
+    with_msrs(&mut plain, Vec::new(), false);
     assert_eq!(msrs(&plain), Some(Vec::new()));
     let mut moving = busy("leaf 0x7.0 Ebx 0x1");
-    with_msrs(&mut moving, vec![0x1db]);
+    with_msrs(&mut moving, vec![0x1db], false);
     assert_eq!(msrs(&moving), Some(vec![0x1db]));
     let mut taken = busy("");
-    with_msrs(&mut taken, vec![0x1db]);
+    with_msrs(&mut taken, vec![0x1db], false);
     assert_eq!(msrs(&taken), Some(Vec::new()));
+}
+
+/// With how a running machine is built, the vmm says the newest version its
+/// state may be saved in: 2 once its processors were seen to hold a
+/// hypervisor it runs itself, 1 for any other, whatever it is shown (a
+/// machine shown VMX or SVM that never used it among them); nothing (0) for
+/// one built without processors yet.
+#[test]
+fn a_machine_is_said_to_be_saved_in_the_version_with_its_hypervisor_once_one_was_seen() {
+    let saved_in = |shown: &str, seen: bool| {
+        let mut answered = proto::HoldingAnswer {
+            holding: Some(proto::holding_answer::Holding::Busy(Box::new(
+                proto::Busy {
+                    built: Some(Box::new(proto::AsBuilt {
+                        shown: shown.to_owned(),
+                        ..Default::default()
+                    })),
+                    ..Default::default()
+                },
+            ))),
+        };
+        with_msrs(&mut answered, Vec::new(), seen);
+        match answered.holding {
+            Some(proto::holding_answer::Holding::Busy(busy)) => {
+                busy.built.map_or(u32::MAX, |built| built.saved_in)
+            }
+            _ => u32::MAX,
+        }
+    };
+    assert_eq!(saved_in("leaf 0x80000001.0 Ecx 0x4", true), 2, "seen");
+    assert_eq!(
+        saved_in("leaf 0x80000001.0 Ecx 0x4", false),
+        1,
+        "shown SVM, never seen"
+    );
+    assert_eq!(
+        saved_in("leaf 0x1.0 Ecx 0x20", false),
+        1,
+        "shown VMX, never seen"
+    );
+    assert_eq!(saved_in("", true), 0, "built without processors yet");
+}
+
+/// A save refused for a processor in system management mode with a
+/// hypervisor on says so in its detail, under the processor's own words, so
+/// that the worker can tell it from any other save that failed.
+#[test]
+fn a_save_refused_in_smm_says_so_in_its_detail() {
+    let refused =
+        not_saved(&anyhow::Error::from(crate::vm::HeldInSmm).context("cannot save processor 1"));
+    assert_eq!(refused.code(), Code::FailedPrecondition);
+    assert!(
+        virtax_program::failure_detail::<proto::HeldInSmm>(&refused, "virtax.vmm.HeldInSmm")
+            .is_some()
+    );
+    assert!(
+        refused
+            .message()
+            .contains("stop it, which boots it from its disks"),
+        "{}",
+        refused.message()
+    );
+    let other = not_saved(&anyhow::anyhow!("cannot save processor 1"));
+    assert!(
+        virtax_program::failure_detail::<proto::HeldInSmm>(&other, "virtax.vmm.HeldInSmm")
+            .is_none()
+    );
 }
 
 /// How a stream this vmm answers (Console, Changes) ends when the vmm stops:
@@ -1224,4 +1291,94 @@ fn a_register_this_host_does_not_take_is_said_as_such_and_any_other_failure_cann
         )
         .is_some()
     );
+}
+
+/// Sets the taken machine's phase and whether its pause holds it still, and
+/// tells whoever watches the holding.
+fn phase_of(orders: &Orders, phase: Phase, still: bool) {
+    let mut holding = lock(&orders.shared.holding);
+    let Holding::Busy(held) = &mut *holding else {
+        panic!("the machine is taken");
+    };
+    held.phase = phase;
+    held.still = still;
+    held.run = 1;
+    orders.shared.publish(&holding);
+    orders.shared.still.notify_waiters();
+}
+
+/// A call asked while its machine is held still for a moment waits for the
+/// hold to end and goes on then, never refused for the paused phase; a
+/// machine paused otherwise refuses it at once, and one stopped while a call
+/// waits ends the call as a stopped machine does (control/inside).
+#[tokio::test(flavor = "multi_thread")]
+async fn a_call_asked_while_its_machine_is_held_still_waits_for_the_resume() {
+    let two = two();
+    let cache = tempfile::tempdir().expect("a directory");
+    let orders = Arc::new(orders_in(cache.path()));
+    orders
+        .take(Request::new(taking(&two.first, None, None)))
+        .await
+        .expect("taken");
+
+    phase_of(&orders, Phase::Paused, false);
+    let refused = orders
+        .callable(crate::call::Kind::Calls)
+        .await
+        .expect_err("a machine paused, not held still, refuses a call");
+    assert_eq!(refused.details(), wrong_phase(Phase::Paused).details());
+
+    phase_of(&orders, Phase::Paused, true);
+    let asking = Arc::clone(&orders);
+    let asked = tokio::spawn(async move { asking.callable(crate::call::Kind::Calls).await });
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    assert!(
+        !asked.is_finished(),
+        "a call into a machine held still is refused, not waited for"
+    );
+    // Resumed: the call goes on to what a running machine is checked for.
+    // This one has no processors to call into, so it is refused for that,
+    // and never for the paused phase.
+    phase_of(&orders, Phase::Running, false);
+    let after = tokio::time::timeout(Duration::from_secs(5), asked)
+        .await
+        .expect("the call goes on once the hold ends")
+        .expect("its task");
+    let Err(after) = after else {
+        panic!("a machine with no processors is called into");
+    };
+    assert_eq!(after.details(), wrong_phase(Phase::Running).details());
+
+    // A hold that leaves its machine paused lets go of its moment: what
+    // waited on it is answered as a paused machine answers, at once.
+    phase_of(&orders, Phase::Paused, true);
+    let asking = Arc::clone(&orders);
+    let asked = tokio::spawn(async move { asking.callable(crate::call::Kind::Calls).await });
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    orders
+        .pause(Request::new(crate::proto::PauseRequest { still: false }))
+        .await
+        .expect("the hold lets go of its moment");
+    let let_go = tokio::time::timeout(Duration::from_secs(5), asked)
+        .await
+        .expect("a call waiting on a hold that stays paused is answered at once")
+        .expect("its task");
+    let Err(let_go) = let_go else {
+        panic!("a paused machine is called into");
+    };
+    assert_eq!(let_go.details(), wrong_phase(Phase::Paused).details());
+
+    phase_of(&orders, Phase::Paused, true);
+    let asking = Arc::clone(&orders);
+    let asked = tokio::spawn(async move { asking.callable(crate::call::Kind::Calls).await });
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    phase_of(&orders, Phase::Stopped, false);
+    let ended = tokio::time::timeout(Duration::from_secs(5), asked)
+        .await
+        .expect("a call waiting on a machine stopped while held still ends with it")
+        .expect("its task");
+    let Err(ended) = ended else {
+        panic!("a stopped machine is called into");
+    };
+    assert_eq!(ended.details(), wrong_phase(Phase::Stopped).details());
 }

@@ -1,0 +1,324 @@
+#!/bin/bash
+# A machine that runs a guest of its own, carried whole. The machine is an efi one from the Debian 12 image the
+# nightly's operations stage boots (EFI_IMAGE there, fetched the same way: by its public address), whose kernel has
+# KVM; its guest is worker/try/nested-inside.pl, typed in through the machine's console, a loop that adds to a counter
+# in the guest's memory, which the machine prints once a second ("nest-counter: N"). After each step the counter must
+# go on from where it was: the guest still runs, read from outside through the machine. The last line says PASS or FAIL.
+#
+#   worker/try/nested rig [HOST]
+#     As root over a host's own KVM (nested on), this one unless HOST is given (then as worker/vmm/try/firmware-on-
+#     worker runs there): the vmm's test an_efi_machine_running_a_guest_of_its_own_carries_it_on
+#     (worker/vmm/tests/firmware.rs) boots the machine by firmware, starts its guest, saves it while the guest runs
+#     and carries it on from its state six times (wakes' restores, moves' carry-ons). No cluster, no move between
+#     hosts. The host must not itself be a guest: on one that is (a cloud VM with nesting, three levels down), a
+#     processor saved inside the machine's own guest is not had back by its KVM, QEMU's own migration's neither.
+#
+#   worker/try/nested [CONTROL_HOST]
+#     Against a live cluster, through the control API with vx, on machines of its own (as worker/try/hibernation, and
+#     reached the same way): the machine is captured (it runs on, and a machine made from the point runs the guest on
+#     from the point), hibernated and woken, and moved between two workers. Each says its time and the counter.
+#     VIRTAX_TRY_UNEQUAL=WORKER: a worker whose VMX capabilities are not the machine's: the move there is refused in
+#     words before the machine is held. VIRTAX_TRY_OLDER=WORKER: a worker of the build before: the move there is
+#     refused before the machine is held, its words naming the version. Either is left out where not given.
+#     VIRTAX_TRY_ON=WORKER makes both machines on WORKER, and leaves out what the cluster places by itself (a wake
+#     takes no worker, and a move another one), saying so, unless VIRTAX_TRY_WAKE=1 (the wake, checked to be back
+#     on WORKER) or a move's worker is given: so that nothing of the run touches another worker.
+#
+#     On staging it takes staging's lock on CONTROL_HOST (/var/tmp/virtax-staging.lock.d, as a roll and
+#     worker/try/behind do) and gives it back at the end, and refuses while another holds it. VIRTAX_TRY_LOCK_HELD=1
+#     says the caller holds it already (the nightly's runner): then the lock must be there, or it refuses.
+#
+# The image is checked against Debian's SHA512SUMS beside it, fetched over https, and the firmware by its sha256:
+# what does not match fails, and nothing is booted from it. VIRTAX_TRY_PATIENCE (s, 300 unless given) bounds each
+# step; VIRTAX_TRY_CACHE holds what the rig fetches. VX names the vx to run, VX_CONSOLE the one the console is typed
+# into through (VX unless given): one that reads its input.
+set -uo pipefail
+export PATH="$HOME/.cargo/bin:$PATH:/usr/sbin:/sbin"
+here=$(cd "$(dirname "$0")" && pwd)
+repository=$(cd "$here/../.." && pwd)
+patience=${VIRTAX_TRY_PATIENCE:-300}
+image=$(sed -n 's/^EFI_IMAGE = "\(.*\)"$/\1/p' "$here/nightly/operations")
+firmware_url=$(sed -n 's/^firmware_url=//p' "$repository/worker/vmm/try/firmware-on-worker")
+firmware_sha256=$(sed -n 's/^firmware_sha256=//p' "$repository/worker/vmm/try/firmware-on-worker")
+began=$(date +%s.%N)
+failures=()
+since() { awk -v from="$1" -v to="$(date +%s.%N)" 'BEGIN { printf "%.2f", to - from }'; }
+say() { echo "$(date -u +%T) $*"; }
+fail() { failures+=("$*"); say "FAILED: $*"; }
+# The image's SHA512 as Debian's SHA512SUMS beside it says, fetched over https; empty when it cannot be had.
+image_sha512() {
+    curl -fsSL --proto =https --retry 3 "${image%/*}/SHA512SUMS" | awk -v name="${image##*/}" '$2 == name { print $1 }'
+}
+ended() {
+    if [ ${#failures[@]} -eq 0 ]; then
+        echo "virtax-try nested: PASS in $(since "$began") s"
+    else
+        echo "virtax-try nested: FAIL in $(since "$began") s: ${failures[0]}$([ ${#failures[@]} -gt 1 ] && echo " (and $((${#failures[@]} - 1)) more)")"
+        exit 1
+    fi
+}
+
+if [ "${1:-}" = rig ]; then
+    [ -n "$image" ] && [ -n "$firmware_url" ] || { echo "virtax-try nested: FAIL (the image or the firmware is not named where it is read from)"; exit 1; }
+    cache=${VIRTAX_TRY_CACHE:-$repository/target/virtax-try}/nested
+    mkdir -p "$cache"
+    if ! echo "$firmware_sha256  $cache/CLOUDHV.fd" | sha256sum --check --status 2>/dev/null; then
+        curl -fsSL --retry 3 -o "$cache/CLOUDHV.fd" "$firmware_url" &&
+            echo "$firmware_sha256  $cache/CLOUDHV.fd" | sha256sum --check --quiet ||
+            { echo "virtax-try nested: FAIL (the firmware is not fetched whole)"; exit 1; }
+    fi
+    # The operations stage boots the image's latest build, by the same address: so does this, checked against the
+    # sums Debian gives beside it. A copy kept from an earlier build of `latest` is fetched again.
+    image_sha512=$(image_sha512)
+    [ -n "$image_sha512" ] || { echo "virtax-try nested: FAIL (Debian's SHA512SUMS for ${image##*/} cannot be had)"; exit 1; }
+    if ! echo "$image_sha512  $cache/image.raw" | sha512sum --check --status 2>/dev/null; then
+        say "fetching $image"
+        curl -fsSL --proto =https --retry 3 -o "$cache/image.raw.part" "$image" ||
+            { echo "virtax-try nested: FAIL (the image is not fetched)"; exit 1; }
+        echo "$image_sha512  $cache/image.raw.part" | sha512sum --check --status ||
+            { rm -f "$cache/image.raw.part"; echo "virtax-try nested: FAIL (the image does not match Debian's SHA512SUMS)"; exit 1; }
+        mv "$cache/image.raw.part" "$cache/image.raw"
+    fi
+    test=$(cd "$repository" && cargo test --release --package virtax-vmm --test firmware --no-run --message-format=json |
+        grep -o '"executable":"[^"]*/firmware-[^"]*"' | cut -d'"' -f4)
+    [ -n "$test" ] || { echo "virtax-try nested: FAIL (the vmm's firmware test does not build)"; exit 1; }
+    name=an_efi_machine_running_a_guest_of_its_own_carries_it_on
+    host=${2:-}
+    if [ -z "$host" ]; then
+        cp --sparse=always "$cache/image.raw" "$cache/disk.raw"
+        sudo -n env VIRTAX_LOG="${VIRTAX_LOG:-warn}" VIRTAX_TRY_FIRMWARE="$cache/CLOUDHV.fd" VIRTAX_TRY_DISK="$cache/disk.raw" \
+            "$test" --ignored --exact "$name" --nocapture ||
+            fail "the machine and its guest were not carried on whole (the test's lines above say where)"
+        rm -f "$cache/disk.raw"
+    else
+        # On HOST, as worker/vmm/try/firmware-on-worker runs the vmm's firmware test there: the host fetches the
+        # image and the firmware from their own addresses itself, as its user, each checked; only the test goes
+        # from here, and only it runs as root. Its directory is removed at the end. Nothing of the cluster is
+        # touched.
+        work=/var/tmp/virtax-inside/nested-$$
+        ssh "$host" "test ! -e $work && mkdir -p $work" && scp -q "$test" "$host:$work/firmware" ||
+            { echo "virtax-try nested: FAIL ($host does not take the test)"; exit 1; }
+        ssh "$host" bash -s <<REMOTE || fail "on $host the machine and its guest were not carried on whole (the lines above say where)"
+set -euo pipefail
+trap 'rm -rf $work 2>/dev/null || sudo -n rm -rf $work; rmdir /var/tmp/virtax-inside 2>/dev/null || true' EXIT
+curl -fsSL --proto =https --retry 3 -o $work/CLOUDHV.fd "$firmware_url"
+echo "$firmware_sha256  $work/CLOUDHV.fd" | sha256sum --check --quiet || { echo "the firmware does not match its sha256"; exit 1; }
+curl -fsSL --proto =https --retry 3 -o $work/disk.raw "$image"
+echo "$image_sha512  $work/disk.raw" | sha512sum --check --quiet || { echo "the image does not match Debian's SHA512SUMS"; exit 1; }
+cd $work
+sudo -n env VIRTAX_LOG=\${VIRTAX_LOG:-warn} VIRTAX_TRY_FIRMWARE=$work/CLOUDHV.fd VIRTAX_TRY_DISK=$work/disk.raw \
+    ./firmware --ignored --exact $name --nocapture
+REMOTE
+    fi
+    ended
+    exit 0
+fi
+
+control_host=${1:-ctl-0}
+staging_lock=/var/tmp/virtax-staging.lock.d
+lock_owner=""
+# shellcheck disable=SC2029 # the lock's path and owner are put into the command here, on purpose
+if [ -n "${VIRTAX_TRY_LOCK_HELD:-}" ]; then
+    held=$(ssh "$control_host" "cat $staging_lock/owner 2>/dev/null") ||
+        { echo "virtax-try nested: FAIL (not run: the caller says it holds staging's lock, and $control_host:$staging_lock is not there)"; exit 1; }
+    say "staging's lock is held by the caller: $held"
+else
+    owner="try nested by $(id -un)@$(hostname) since $(date -u +%Y-%m-%dT%H:%M:%SZ) pid $$"
+    if ! ssh "$control_host" "mkdir $staging_lock 2>/dev/null && printf '%s\n' $(printf %q "$owner") >$staging_lock/owner"; then
+        held=$(ssh "$control_host" "cat $staging_lock/owner 2>/dev/null")
+        echo "virtax-try nested: FAIL (not run: staging is in use, $control_host:$staging_lock is held by ${held:-an owner that says nothing})"
+        exit 1
+    fi
+    lock_owner=$owner
+    say "staging's lock is taken: $lock_owner"
+fi
+# shellcheck disable=SC2029
+unlock() {
+    [ -n "$lock_owner" ] || return 0
+    if ssh "$control_host" "[ \"\$(cat $staging_lock/owner 2>/dev/null)\" = $(printf %q "$lock_owner") ] && rm -rf $staging_lock"; then
+        say "staging's lock is given back"
+    else
+        say "staging's lock $control_host:$staging_lock is not ours any more"
+    fi
+    lock_owner=""
+}
+trap 'unlock' EXIT
+tag=try-nested-$(date +%s)-$$
+machines=()
+disks=()
+points=()
+tunnel=""
+# What a console showed, read once it has ended; made once the cleanup that removes it is set.
+shown=""
+if [ -z "${VX:-}" ]; then
+    (cd "$repository" && cargo build -q --release --package virtax-cli) || { echo "virtax-try nested: FAIL (vx does not build)"; exit 1; }
+    VX=$repository/target/release/vx
+fi
+if [ -z "${VIRTAX_API_KEY:-}" ]; then
+    VIRTAX_API_KEY=$(ssh "$control_host" 'cat /var/tmp/virtax-run-key') || { echo "virtax-try nested: FAIL (no API key from $control_host)"; exit 1; }
+fi
+if [ -z "${VIRTAX_API:-}" ]; then
+    at=$(ssh "$control_host" "grep -o 'at *= *\"[^\"]*\"' /var/tmp/virtax-control/$control_host.toml" | head -1 | cut -d'"' -f2)
+    local_at=127.74.$((($$ / 250) % 250)).$(($$ % 250 + 1))
+    ssh -N -o ExitOnForwardFailure=yes -L "$local_at:7400:${at:-127.0.0.1}:7400" "$control_host" &
+    tunnel=$!
+    for _ in $(seq 50); do (exec 3<>"/dev/tcp/$local_at/7400") 2>/dev/null && break; sleep 0.2; done
+    VIRTAX_API=$local_at
+fi
+export VIRTAX_API VIRTAX_API_KEY
+
+vx() { timeout 300 "$VX" "$@"; }
+waited() { timeout "$patience" "$VX" "$@" --wait; }
+json() { timeout 300 "$VX" --json "$@"; }
+on() { json machine get "$1" | jq -r .on; }
+
+# What MACHINE's console shows over SECONDS, with INPUT typed into it first.
+console() {
+    local machine=$1 seconds=$2 input=${3:-}
+    # The console does not end when its input does: timeout ends it, with 124, which under pipefail would fail
+    # every `console | grep` however its lines read. Only what it shows is the answer. What it shows goes to a
+    # file, read once it has ended: a process the console leaves behind holding its output (an ssh master that
+    # shares its connection keeps the output of a client that timeout ended) holds no reader waiting.
+    { sleep 1; printf '%s' "$input"; sleep "$seconds"; } |
+        timeout $((seconds + 5)) "${VX_CONSOLE:-$VX}" machine console "$machine" >"$shown" 2>&1 || true
+    cat "$shown"
+}
+
+# The counter MACHINE's guest last printed, once it is past PAST; empty when it is not within the patience.
+counted() {
+    local machine=$1 past=$2 deadline=$((SECONDS + patience)) last=""
+    while [ $SECONDS -lt $deadline ]; do
+        last=$(console "$machine" 3 | tr -d '\r' | sed -n 's/^nest-counter: \([0-9][0-9]*\)$/\1/p' | tail -1)
+        if [ -n "$last" ] && [ "$last" -gt "$past" ]; then
+            echo "$last"
+            return 0
+        fi
+    done
+    return 1
+}
+
+# Checks that MACHINE's guest counts on past PAST after WHAT, and says so; leaves the counter it reached in reached.
+counts_on() {
+    local machine=$1 past=$2 what=$3 now
+    if now=$(counted "$machine" "$past"); then
+        say "$what: $machine on $(on "$machine"): its guest counts on, $past then $now"
+        reached=$now
+    else
+        fail "$what: $machine's guest does not count past $past"
+    fi
+}
+
+cleanup() {
+    for machine in "${machines[@]}"; do vx machine stop "$machine" --force >/dev/null 2>&1; done
+    for machine in "${machines[@]}"; do
+        for _ in $(seq 150); do
+            case "$(json machine get "$machine" 2>/dev/null | jq -r '.phase // "gone"')" in stopped | gone) break ;; esac
+            sleep 0.2
+        done
+        vx machine remove "$machine" >/dev/null 2>&1
+    done
+    for point in "${points[@]}"; do vx point remove "$point" >/dev/null 2>&1; done
+    for disk in "${disks[@]}"; do vx disk remove "$disk" >/dev/null 2>&1; done
+    [ -n "$tunnel" ] && kill "$tunnel" 2>/dev/null
+    [ -n "$shown" ] && rm -f "$shown"
+    unlock
+    ended
+}
+. "$here/alone.sh"
+alone_or_refuse nested json machine list
+trap cleanup EXIT
+shown=$(mktemp -t virtax-try-nested-console.XXXXXX)
+trap 'fail "interrupted"; exit 1' INT TERM
+
+# Logs MACHINE in on its console, gives it KVM, types the guest in and starts it; leaves its first counter in reached.
+# Each step is typed on a console of its own and waited for: what is typed at once while login still reads is
+# lost to it. The KVM check looks for what the shell works out (kvm-42), never the echo of the line typed.
+started_inside() {
+    local machine=$1
+    console "$machine" 4 $'root\n' >/dev/null
+    console "$machine" 4 $'modprobe kvm_amd 2>/dev/null || modprobe kvm_intel 2>/dev/null; echo virtax-kvm-$((40 + 2)) $(ls /dev/kvm)\n' |
+        tr -d '\r' | grep -q 'virtax-kvm-42 /dev/kvm' || { fail "$machine has no KVM of its own"; return 1; }
+    console "$machine" 4 "$(printf "cat > /root/nested-inside.pl <<'VIRTAX_END'\n"; cat "$here/nested-inside.pl"; printf 'VIRTAX_END')"$'\n' >/dev/null
+    console "$machine" 2 $'perl /root/nested-inside.pl &\n' >/dev/null
+    reached=$(counted "$machine" 10) || { fail "$machine's guest does not count"; return 1; }
+}
+
+disk=$(json disk from-url "$image" --name "$tag-disk" | jq -r .id) && disks+=("$disk")
+vx disk wait "$disk" >/dev/null || { fail "the disk from $image is not ready"; exit 1; }
+started=$(date +%s.%N)
+on_worker=${VIRTAX_TRY_ON:-}
+placed=()
+[ -n "$on_worker" ] && placed=(--on "$on_worker")
+machine=$(json machine create "$disk" --kind efi --name "$tag" --memory 2G "${placed[@]}" --wait | jq -r .id)
+[ -n "$machine" ] && [ "$machine" != null ] || { fail "no efi machine from $disk"; exit 1; }
+machines+=("$machine")
+# A console shows what comes after it is opened: Enter asks the login prompt again.
+login=$((SECONDS + patience))
+until console "$machine" 2 $'\n' | grep -q 'login:'; do
+    [ $SECONDS -lt $login ] || { fail "$machine's console shows no login within $patience s"; exit 1; }
+done
+say "login: $machine's console asks for it, in $(since "$started") s"
+started_inside "$machine" || exit 1
+say "booted: $machine on $(on "$machine"), its guest counting at $reached, in $(since "$started") s"
+
+# A capture: the machine runs on, and one made from its point runs its guest on from the point.
+point=$(json machine capture "$machine" --name "$tag-point" | jq -r .id) && points+=("$point")
+vx point wait "$point" >/dev/null || fail "point $point is not ready"
+counts_on "$machine" "$reached" "captured"
+boot=$(json point get "$point" | jq -r '.. | strings | select(startswith("dsk_"))' | head -1)
+copy=$(json disk copy "$boot" --name "$tag-from-point" | jq -r .id) && disks+=("$copy")
+vx disk wait "$copy" >/dev/null || fail "the copy of the point's boot disk is not ready"
+carried=$(waited --json machine create "$copy" --point "$point" --name "$tag-from-point" "${placed[@]}" | jq -r .id)
+if [ -n "$carried" ] && [ "$carried" != null ]; then
+    machines+=("$carried")
+    kept=$reached
+    counts_on "$carried" 10 "from the point"
+    reached=$kept
+    vx machine stop "$carried" --force >/dev/null 2>&1
+else
+    fail "no running machine from $point"
+fi
+
+if [ -n "$on_worker" ] && [ -z "${VIRTAX_TRY_WAKE:-}" ]; then
+    say "hibernate and wake: left out, a wake is placed by the cluster itself (VIRTAX_TRY_WAKE=1 to try it on $on_worker)"
+else
+    started=$(date +%s.%N)
+    waited machine hibernate "$machine" >/dev/null || fail "$machine does not hibernate"
+    waited machine wake "$machine" >/dev/null || fail "$machine does not wake"
+    if [ -n "$on_worker" ] && [ "$(on "$machine")" != "$on_worker" ]; then
+        fail "woken on $(on "$machine"), not $on_worker: it is stopped"
+        vx machine stop "$machine" --force >/dev/null 2>&1
+        exit 1
+    fi
+    say "hibernated and woken in $(since "$started") s"
+    counts_on "$machine" "$reached" "woken"
+fi
+
+from=$(on "$machine")
+for named in UNEQUAL OLDER; do
+    worker=$(eval echo "\${VIRTAX_TRY_$named:-}")
+    [ -n "$worker" ] || { say "a move to a worker of the kind $named: none given"; continue; }
+    words=$(timeout "$patience" "$VX" machine move "$machine" --to "$worker" --wait 2>&1)
+    case "$named" in UNEQUAL) wanted="VMX capabilities" ;; OLDER) wanted="version" ;; esac
+    if [ "$(on "$machine")" = "$from" ] && printf '%s' "$words" | grep -q "$wanted"; then
+        say "a move to $worker ($named) is refused, in words: $(printf '%s' "$words" | tail -1)"
+    else
+        fail "a move to $worker ($named) was not refused naming $wanted: $words"
+    fi
+    counts_on "$machine" "$reached" "refused a move to $worker"
+done
+
+workers=$(json node list | jq '[.members[] | select(.kind == "worker" and .health == "alive" and .membership == "serving")] | length')
+if [ -n "$on_worker" ]; then
+    say "move: left out, it would go to another worker than $on_worker"
+elif [ "${workers:-0}" -ge 2 ]; then
+    started=$(date +%s.%N)
+    if waited machine move "$machine" >/dev/null && [ "$(on "$machine")" != "$from" ]; then
+        say "moved from $from to $(on "$machine") in $(since "$started") s"
+        counts_on "$machine" "$reached" "moved"
+    else
+        fail "the move of $machine is refused, called off or not done in $patience s"
+    fi
+else
+    say "move: skipped, the cluster has fewer than two workers"
+fi

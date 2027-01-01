@@ -73,7 +73,7 @@ export class Files implements MachineFs {
     if (options.length !== undefined) request["length"] = options.length;
     let sent = 0;
     let said: number | undefined;
-    for await (const read of this.wire.stream("Fs", "Read", request)) {
+    for await (const read of this.wire.stream("Fs", "Read", request, undefined, true)) {
       if (read["read"] === "bytes") {
         const chunk = new Uint8Array(read["bytes"] ?? []);
         sent += chunk.byteLength;
@@ -119,7 +119,7 @@ export class Files implements MachineFs {
 
   async list(machine: Inside, path: FsPath, options: As = {}): Promise<FsEntry[]> {
     const entries: FsEntry[] = [];
-    for await (const entry of this.wire.stream("Fs", "List", { machine: inward("machine", ref(machine)), path: pathIn(path), ...as(options) })) entries.push(entryOut(entry));
+    for await (const entry of this.wire.stream("Fs", "List", { machine: inward("machine", ref(machine)), path: pathIn(path), ...as(options) }, undefined, true)) entries.push(entryOut(entry));
     return entries;
   }
 

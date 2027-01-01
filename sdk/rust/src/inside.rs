@@ -577,6 +577,11 @@ impl Client {
             follow: Some(follow),
             tail,
         };
+        let mut request = tonic::Request::new(request);
+        // Logs read as they are are due at once; followed, they wait by design.
+        if !follow {
+            request.extensions_mut().insert(virtax_client::DueAtOnce);
+        }
         let lines = self.services.inside.clone().logs(request).await?;
         Ok(Box::pin(lines.into_inner().map(|line| {
             line.map(|line| Line {

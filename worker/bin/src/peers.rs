@@ -153,7 +153,21 @@ pub struct Peers {
     /// coming machine's state carries are not compared, and its restore
     /// decides.
     msrs: Option<Arc<std::collections::BTreeSet<u32>>>,
+    /// Whether this host's KVM takes a coming machine's VMX capabilities,
+    /// and why not: a machine shown VMX whose own it refuses could not have
+    /// its MSRs set back here, and is refused before it is held. Not asked
+    /// where not known.
+    vmx: Option<VmxTaken>,
+    /// The newest version of a machine's saved state this worker's vmm
+    /// reads, said in the answer to an Expect: the worker a machine would
+    /// move from refuses the move before it holds the machine still where
+    /// its state may be saved in a newer one.
+    reads: u32,
 }
+
+/// Whether a host's KVM takes VMX capabilities a coming machine was given,
+/// and why not.
+type VmxTaken = Arc<dyn Fn(&[virtax_vmm::proto::saved::Msr]) -> Result<(), String> + Send + Sync>;
 
 pub fn peers() -> (Peers, mpsc::Receiver<Asking>) {
     let (asking, asked) = mpsc::channel(16);
@@ -163,6 +177,8 @@ pub fn peers() -> (Peers, mpsc::Receiver<Asking>) {
             showing: Showing::default(),
             processors: None,
             msrs: None,
+            vmx: None,
+            reads: virtax_vmm::saved::VERSION,
         },
         asked,
     )
@@ -223,6 +239,24 @@ const PIECE: usize = 1 << 20;
 /// The name under which a refusal from [`Peers::runs_here`] carries its
 /// machine and why.
 pub const CANNOT_RUN_HERE: &str = "virtax.worker.CannotRunHere";
+
+/// Why a machine whose state may be saved in version `saved_in` (as its
+/// vmm said; 0 where it did not) cannot be taken by a worker whose vmm reads
+/// up to version `reads` (0 where it did not say): its processors may hold
+/// the nested state of a hypervisor it runs itself, which that vmm would
+/// refuse at the restore, after the machine was held still. None where it
+/// can.
+pub(crate) fn newer_than_read(saved_in: u32, reads: u32) -> Option<String> {
+    let (saved_in, reads) = (
+        virtax_vmm::saved::read_up_to(saved_in),
+        virtax_vmm::saved::read_up_to(reads),
+    );
+    (saved_in > reads).then(|| {
+        format!(
+            "its vmm reads a machine's saved state only up to version {reads}, and this machine's may be saved in version {saved_in}: its processors were seen to hold a hypervisor it runs itself, whose nested state a vmm reading only version {reads} does not take"
+        )
+    })
+}
 
 fn cannot_run_here(machine: &str, why: String) -> Status {
     virtax_program::failure(
@@ -331,11 +365,50 @@ impl Peers {
         }
     }
 
+    /// These peers, who refuse a coming machine shown VMX whose VMX
+    /// capabilities `taken` refuses.
+    #[must_use]
+    pub fn vmx(
+        self,
+        taken: impl Fn(&[virtax_vmm::proto::saved::Msr]) -> Result<(), String> + Send + Sync + 'static,
+    ) -> Self {
+        Self {
+            vmx: Some(Arc::new(taken)),
+            ..self
+        }
+    }
+
+    /// Why a machine built as `built`, shown VMX where it runs, cannot be
+    /// restored here: this host's KVM does not take the VMX capabilities it
+    /// was given, which its MSRs carry and its restore sets back. None where
+    /// it takes them (they ask no more than it gives), where the machine is
+    /// not shown VMX, or where either side does not say.
+    /// Tried on a blocking thread: the try makes a VM of KVM's, which is
+    /// no work for the runtime's own threads.
+    async fn vmx_refused(&self, built: Option<&virtax_vmm::AsBuilt>) -> Option<String> {
+        let (taken, given) = (Arc::clone(self.vmx.as_ref()?), built?.vmx.clone());
+        if given.is_empty() {
+            return None;
+        }
+        tokio::task::spawn_blocking(move || taken(&given).err())
+            .await
+            .unwrap_or_else(|error| {
+                Some(format!(
+                    "its VMX capabilities could not be tried on this host's KVM: {error}"
+                ))
+            })
+    }
+
     /// Refuses `machine` when this host cannot show it what `built` says it
     /// is shown where it runs: no state of it could ever run here. What it
     /// is shown, when this build cannot read it, is not compared, and its
     /// restore decides.
-    fn runs_here(&self, machine: &str, built: Option<&virtax_vmm::AsBuilt>) -> Result<(), Status> {
+    fn runs_here(
+        &self,
+        machine: &str,
+        built: Option<&virtax_vmm::AsBuilt>,
+        vmx_refused: Option<String>,
+    ) -> Result<(), Status> {
         let Some(built) = built else {
             return Ok(());
         };
@@ -345,6 +418,14 @@ impl Peers {
         // holds anything else. It decides; this is only said.
         if let Some(lacking) = self.lacks_msrs(built) {
             tracing::info!(%machine, lacking, "a coming machine's state may carry MSRs this host's KVM does not take: its restore here leaves out those at their reset value and refuses any other");
+        }
+        if let Some(why) = vmx_refused {
+            tracing::warn!(%machine, "a coming machine is refused: {why}");
+            return Err(cannot_run_here(machine, why));
+        }
+        if let Some(why) = newer_than_read(built.saved_in, self.reads) {
+            tracing::warn!(%machine, "a coming machine is refused: {why}");
+            return Err(cannot_run_here(machine, why));
         }
         let Some(here) = &self.processors else {
             return Ok(());
@@ -435,7 +516,8 @@ impl Workers for Peers {
             position,
             regions,
         } = request.into_inner();
-        self.runs_here(&machine, built.as_ref())?;
+        let vmx_refused = self.vmx_refused(built.as_ref()).await;
+        self.runs_here(&machine, built.as_ref(), vmx_refused)?;
         self.ask(Asked::Expect {
             machine: machine.as_str().into(),
             from: from.as_str().into(),
@@ -461,6 +543,7 @@ impl Workers for Peers {
             expecting: machine,
             runs: true,
             parts: true,
+            reads: self.reads,
         }))
     }
 
@@ -809,7 +892,7 @@ mod tests {
             public: vec![
                 virtax_network::PublicFlow {
                     flow,
-                    ingress: "10.20.63.11".parse().unwrap(),
+                    ingress: "10.0.63.11".parse().unwrap(),
                     answers: None,
                 },
                 virtax_network::PublicFlow {
@@ -817,7 +900,7 @@ mod tests {
                         other_port: 40_001,
                         ..flow
                     },
-                    ingress: "10.20.63.11".parse().unwrap(),
+                    ingress: "10.0.63.11".parse().unwrap(),
                     answers: Some("203.0.113.10:443".parse().unwrap()),
                 },
             ],
@@ -826,7 +909,7 @@ mod tests {
                     transport: virtax_network::Transport::Udp,
                     ..flow
                 },
-                card_of: "10.20.63.21".parse().unwrap(),
+                card_of: "10.0.63.21".parse().unwrap(),
                 idle: std::time::Duration::from_millis(1500),
                 left: Some(std::time::Duration::from_secs(60)),
             }],

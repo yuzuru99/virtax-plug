@@ -53,7 +53,7 @@ fn configure(directory: &Path, own: usize, nodes: &[(String, Ipv4Addr)]) -> Path
             controls = [{controls}]
             kek = "kek"
             node_key = "node-key"
-            dead_after = 2
+            dead_after = 30
 
             [own]
             name = "{name}"

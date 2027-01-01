@@ -1,5 +1,5 @@
 import { Client$ } from "./internal/client.js";
-import { Wire } from "./internal/wire.js";
+import { tellOfBun, Wire } from "./internal/wire.js";
 import { VirtaxError } from "./errors.js";
 import type { Access } from "./access.js";
 import type { Cancel } from "./common.js";
@@ -78,6 +78,7 @@ export async function connect(options: ConnectOptions = {}): Promise<Client> {
   if (endpoint === undefined) {
     throw new VirtaxError({ class: "invalid", code: "no-api", proposed: true, message: "no API was given, and VIRTAX_API is not set" });
   }
+  tellOfBun();
   const wire = new Wire(endpoint, options.apiKey ?? options.session ?? variable("VIRTAX_API_KEY"));
   await wire.open();
   return new Client$(wire);

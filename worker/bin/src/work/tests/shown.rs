@@ -75,6 +75,224 @@ pub(super) fn msrs_for(machine: &str) -> Option<Vec<u32>> {
 /// The MSRs the moving machine's state carries where it runs.
 const CARRIED: [u32; 3] = [0x10, 0x1db, 0x1dc];
 
+/// The VMX capabilities worker-1 gives, for a machine named so: fewer than
+/// the moving machine was given, the same, more, or none. `None` for every
+/// other machine, whose VMX capabilities worker-1 does not try.
+pub(super) fn vmx_for(machine: &str) -> Option<Vec<(u32, u64)>> {
+    if machine.contains("vmx-differing") {
+        Some(vec![(0x480, 0xda_0400_0000_0004), (0x48b, 0x7f_0000_0000)])
+    } else if machine.contains("vmx-alike") {
+        Some(GIVEN_VMX.to_vec())
+    } else if machine.contains("vmx-more") {
+        Some(vec![
+            (0x480, 0xda_0400_0000_0004),
+            (0x48b, 0x3ff_0000_0000),
+            (0x491, 0x1),
+        ])
+    } else if machine.contains("vmx-none") {
+        Some(Vec::new())
+    } else {
+        None
+    }
+}
+
+/// A stand-in for KVM's own taking of VMX capabilities, over a host that
+/// gives `here`: none where it gives no VMX; each given one taken where it
+/// asks no bit `here` does not give (as KVM takes a control MSR's
+/// allowed-1 bits), the first that asks more refused.
+pub(super) fn taken_as_kvm(
+    here: Vec<(u32, u64)>,
+) -> impl Fn(&[virtax_vmm::proto::saved::Msr]) -> Result<(), String> + Send + Sync + 'static {
+    let here: std::collections::BTreeMap<u32, u64> = here.into_iter().collect();
+    move |given| {
+        if given.is_empty() {
+            return Ok(());
+        }
+        if here.is_empty() {
+            return Err(String::from("this host gives its machines no VMX"));
+        }
+        match given.iter().find(|msr| {
+            here.get(&msr.index)
+                .is_none_or(|have| msr.data & !have != 0)
+        }) {
+            None => Ok(()),
+            Some(msr) => Err(format!(
+                "the VMX capabilities it was given ask more than this host's KVM gives (it refuses MSR {:#x} of them as {:#x})",
+                msr.index, msr.data
+            )),
+        }
+    }
+}
+
+/// The VMX capabilities the moving machine was given where it runs.
+const GIVEN_VMX: [(u32, u64); 2] = [(0x480, 0xda_0400_0000_0004), (0x48b, 0x1ff_0000_0000)];
+
+fn given_vmx() -> Vec<virtax_vmm::proto::saved::Msr> {
+    GIVEN_VMX
+        .iter()
+        .map(|&(index, data)| virtax_vmm::proto::saved::Msr { index, data })
+        .collect()
+}
+
+/// A machine shown VMX whose VMX capabilities worker-1 does not give alike
+/// is refused at once, naming those that differ: the nested state a
+/// hypervisor it runs itself may hold would not be taken there, and the move
+/// ends before the machine is held still.
+#[tokio::test]
+async fn a_worker_whose_vmx_capabilities_differ_refuses_the_machine_before_it_is_held_still() {
+    let Handed {
+        expected,
+        stayed,
+        pauses,
+        state,
+        ..
+    } = hand_over_ending(
+        "vmx-differing",
+        Some(vmm::AsBuilt {
+            vmx: given_vmx(),
+            ..built("")
+        }),
+        "worker-0",
+    )
+    .await;
+    assert!(
+        expected.is_empty(),
+        "worker-1 keeps nothing for the machine: {expected:?}"
+    );
+    assert_eq!(pauses, 0, "the machine is never held still");
+    let [why] = stayed.as_slice() else {
+        panic!("the move ends once, and says why: {stayed:?}");
+    };
+    for named in [
+        "worker-1 can never run the machine",
+        "VMX capabilities",
+        "0x48b",
+    ] {
+        assert!(why.contains(named), "it names {named}: {why}");
+    }
+    assert!(!why.contains("0x480"), "what agrees is not named: {why}");
+    let machine = &state.machines[&MachineId::from("vmx-differing")];
+    assert_eq!(machine.on, Some("worker-0".into()));
+}
+
+/// A machine shown VMX goes to a worker whose KVM gives more VMX
+/// capabilities than it was given (another processor model, a newer host
+/// kernel): they ask no more than it gives, its MSRs are set back there, and
+/// the move goes on as it did before the nested state was carried.
+#[tokio::test]
+async fn a_worker_whose_kvm_gives_more_vmx_capabilities_takes_the_machine() {
+    let Handed {
+        expected, stayed, ..
+    } = hand_over_named(
+        "vmx-more",
+        Some(vmm::AsBuilt {
+            vmx: given_vmx(),
+            ..built("")
+        }),
+    )
+    .await;
+    assert_eq!(expected.len(), 1, "worker-1 expects it: {expected:?}");
+    assert!(stayed.is_empty(), "the move goes on: {stayed:?}");
+}
+
+/// A machine shown VMX is refused by a worker that gives no VMX.
+#[tokio::test]
+async fn a_worker_that_gives_no_vmx_refuses_a_machine_shown_it_before_it_is_held_still() {
+    let Handed { stayed, pauses, .. } = hand_over_ending(
+        "vmx-none",
+        Some(vmm::AsBuilt {
+            vmx: given_vmx(),
+            ..built("")
+        }),
+        "worker-0",
+    )
+    .await;
+    assert_eq!(pauses, 0, "the machine is never held still");
+    let [why] = stayed.as_slice() else {
+        panic!("the move ends once, and says why: {stayed:?}");
+    };
+    assert!(why.contains("gives its machines no VMX"), "{why}");
+}
+
+/// A machine whose VMX capabilities worker-1 gives alike is taken.
+#[tokio::test]
+async fn a_worker_whose_vmx_capabilities_agree_takes_the_machine() {
+    let Handed { expected, .. } = hand_over_named(
+        "vmx-alike",
+        Some(vmm::AsBuilt {
+            vmx: given_vmx(),
+            ..built("")
+        }),
+    )
+    .await;
+    assert_eq!(expected.len(), 1, "worker-1 expects it: {expected:?}");
+}
+
+/// A machine whose processors may hold a hypervisor it runs itself (its
+/// state may be saved in version 2) does not move to a worker that does not
+/// say it reads version 2, as one of the build before: the move ends before
+/// the machine is held still, in words, and the machine stays where it is.
+#[tokio::test]
+async fn a_machine_that_may_hold_a_hypervisor_is_not_moved_to_a_worker_that_reads_only_the_version_before()
+ {
+    let Handed {
+        stayed,
+        pauses,
+        state,
+        ..
+    } = hand_over_ending(
+        "nesting-reads-unsaid",
+        Some(vmm::AsBuilt {
+            saved_in: 2,
+            ..built("")
+        }),
+        "worker-0",
+    )
+    .await;
+    assert_eq!(pauses, 0, "the machine is never held still");
+    let [why] = stayed.as_slice() else {
+        panic!("the move ends once, and says why: {stayed:?}");
+    };
+    for named in [
+        "worker-1 can never run the machine",
+        "only up to version 1",
+        "version 2",
+        "a hypervisor it runs itself",
+    ] {
+        assert!(why.contains(named), "it names {named}: {why}");
+    }
+    let machine = &state.machines[&MachineId::from("nesting-reads-unsaid")];
+    assert_eq!(machine.on, Some("worker-0".into()));
+}
+
+/// A machine whose state is saved in version 1 moves to such a worker.
+#[tokio::test]
+async fn a_machine_that_holds_no_hypervisor_moves_to_a_worker_that_reads_only_the_version_before() {
+    let Handed {
+        expected, stayed, ..
+    } = hand_over_named(
+        "plain-reads-unsaid",
+        Some(vmm::AsBuilt {
+            saved_in: 1,
+            ..built("")
+        }),
+    )
+    .await;
+    assert_eq!(expected.len(), 1, "worker-1 expects it: {expected:?}");
+    assert!(stayed.is_empty(), "the move goes on: {stayed:?}");
+}
+
+/// A version a worker or a vmm does not say is read as the first.
+#[test]
+fn a_version_unsaid_is_the_first() {
+    use crate::peers::newer_than_read;
+    assert!(newer_than_read(2, 0).is_some());
+    assert!(newer_than_read(2, 1).is_some());
+    assert_eq!(newer_than_read(2, 2), None);
+    assert_eq!(newer_than_read(1, 0), None);
+    assert_eq!(newer_than_read(0, 0), None);
+}
+
 fn built(shown: &str) -> vmm::AsBuilt {
     vmm::AsBuilt {
         memory: 64 * MIB,

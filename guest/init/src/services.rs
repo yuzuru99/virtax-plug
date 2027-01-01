@@ -185,16 +185,19 @@ impl Services {
             .filter_map(|service| {
                 let pid = service.pid?;
                 self.children.adopt(pid, service.ended);
-                Some((
-                    service.name.clone(),
-                    Running {
-                        pid,
-                        configured: Some(Given {
-                            machine: machine.to_owned(),
-                            config: service.config.clone(),
-                        }),
-                    },
-                ))
+                // One still to be given its config is given it, as a config
+                // changed when it had one before.
+                let configured = match service.owed {
+                    false => Some(Given {
+                        machine: machine.to_owned(),
+                        config: service.config.clone(),
+                    }),
+                    true => service.had.as_ref().map(|had| Given {
+                        machine: had.machine.clone(),
+                        config: had.config.clone(),
+                    }),
+                };
+                Some((service.name.clone(), Running { pid, configured }))
             })
             .collect();
         self.keep_from(&wanted, machine, &running);
@@ -312,7 +315,7 @@ impl Services {
         self.kept()
             .iter()
             .filter_map(|(name, service)| {
-                let Order::Run(Given { config, .. }) = service.orders.borrow().clone() else {
+                let Order::Run(given) = service.orders.borrow().clone() else {
                     return None;
                 };
                 // A service wanted again while one of its name still ends
@@ -322,12 +325,24 @@ impl Services {
                     .iter()
                     .filter(|leaving| leaving.name == *name && !leaving.keeper.is_finished())
                     .find_map(|leaving| *leaving.pid.borrow());
-                let pid = service.pid.borrow().or(still);
+                let own = *service.pid.borrow();
+                let pid = own.or(still);
+                // Owed its config when it runs and was not configured with
+                // it: started and not yet configured, or its config changed
+                // and not yet given. One still ending is ended, never
+                // configured, by the next library, as by this one.
+                let had = service.configured.borrow().clone();
+                let owed = own.is_some() && had.as_ref() != Some(&given);
                 Some(handoff::Service {
                     name: name.clone(),
-                    config,
+                    config: given.config,
                     pid,
                     ended: pid.and_then(&ended),
+                    owed,
+                    had: had.filter(|_| owed).map(|had| handoff::Had {
+                        machine: had.machine,
+                        config: had.config,
+                    }),
                 })
             })
             .collect()
@@ -863,12 +878,16 @@ mod tests {
 
     /// The stand-in guest service: what it was told, and whether it can do
     /// what it is asked (one named `unable` answers each configure and each
-    /// hook that it could not).
+    /// hook that it could not; one named `late` takes a second to take each
+    /// config).
     #[derive(Clone, Default)]
-    struct Fake(Arc<Mutex<Vec<String>>>, Unable);
+    struct Fake(Arc<Mutex<Vec<String>>>, Unable, Late);
 
     #[derive(Clone, Copy, Default)]
     struct Unable(bool);
+
+    #[derive(Clone, Copy, Default)]
+    struct Late(bool);
 
     #[tonic::async_trait]
     impl Guest for Fake {
@@ -877,6 +896,9 @@ mod tests {
             request: Request<ConfigureRequest>,
         ) -> Result<Response<ConfigureAnswer>, Status> {
             let request = request.into_inner();
+            if self.2.0 {
+                tokio::time::sleep(Duration::from_secs(1)).await;
+            }
             self.0.lock().unwrap().push(format!(
                 "{} {} {}",
                 request.machine,
@@ -930,8 +952,9 @@ mod tests {
         };
         let runtime = tokio::runtime::Runtime::new().unwrap();
         let unable = Path::new(&at).file_stem() == Some(std::ffi::OsStr::new("unable"));
+        let late = Path::new(&at).file_stem() == Some(std::ffi::OsStr::new("late"));
         runtime.block_on(async {
-            let fake = Fake(Arc::default(), Unable(unable));
+            let fake = Fake(Arc::default(), Unable(unable), Late(late));
             let router = tonic::transport::Server::builder()
                 .add_service(GuestServer::new(fake.clone()))
                 .add_service(RootServer::new(fake));
@@ -1478,5 +1501,122 @@ mod tests {
             !there,
             "the stop was answered while the one ending still ran"
         );
+    }
+
+    /// Issue 3182: init's library is replaced while a service is still to
+    /// be given its config, when it has just started or its config has just
+    /// changed: the next library gives it, and gives none to a service that
+    /// has its config. Each library is a `Services` of its own, the next one
+    /// resuming from what the one before handed off. In a process of its
+    /// own, as above.
+    #[test]
+    fn a_service_owed_its_config_when_the_library_is_replaced_is_given_it_by_the_next() {
+        let mut child = std::process::Command::new(std::env::current_exe().unwrap())
+            .args([
+                "--exact",
+                "services::tests::inside_a_service_owed_its_config_is_given_it_by_the_next_library",
+                "--ignored",
+                "--test-threads=1",
+            ])
+            .env("VIRTAX_INIT_TEST_OWED", "1")
+            .stdout(std::process::Stdio::piped())
+            .spawn()
+            .expect("the test's own program runs");
+        let mut said = String::new();
+        std::io::Read::read_to_string(child.stdout.as_mut().unwrap(), &mut said).unwrap();
+        let _ = child.wait();
+        assert!(
+            said.contains("test result: ok. 1 passed") && !said.contains("FAILED"),
+            "{said}"
+        );
+    }
+
+    /// The pid of `service` once it runs.
+    async fn running(services: &Services, service: &str) -> i32 {
+        let mut pid = services.kept()[service].pid.clone();
+        tokio::time::timeout(Duration::from_secs(20), async {
+            loop {
+                let started = *pid.borrow_and_update();
+                if let Some(pid) = started {
+                    return pid;
+                }
+                pid.changed().await.unwrap();
+            }
+        })
+        .await
+        .expect("the service starts")
+    }
+
+    /// Waits until `services` says `service` is configured with `config`.
+    async fn configured_with(services: &Services, service: &str, config: &str) {
+        let mut configured = services.kept()[service].configured.clone();
+        tokio::time::timeout(
+            Duration::from_secs(20),
+            configured.wait_for(|configured| {
+                configured
+                    .as_ref()
+                    .is_some_and(|given| given.config == config)
+            }),
+        )
+        .await
+        .unwrap_or_else(|_| panic!("{service} is never configured with {config}"))
+        .unwrap();
+    }
+
+    /// What the library that hands off does: hands its services on and is
+    /// gone, its keepers with it, the services running on.
+    fn replaced(services: &Services) -> Vec<handoff::Service> {
+        let handed = services.hand_off(|_| None);
+        for kept in services.kept().values() {
+            kept.keeper.abort();
+        }
+        handed
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    #[ignore = "run in a process of its own by a_service_owed_its_config_when_the_library_is_replaced_is_given_it_by_the_next"]
+    async fn inside_a_service_owed_its_config_is_given_it_by_the_next_library() {
+        if std::env::var_os("VIRTAX_INIT_TEST_OWED").is_none() {
+            return;
+        }
+        let place = tempfile::tempdir().unwrap();
+        let files = place.path().join("services");
+        let sockets = place.path().join("sockets");
+        give(&files, "late", &[]);
+        let children = Children::start([]);
+
+        // Started, and replaced before it took its first config.
+        let before = Services::new(&files, &sockets, Arc::clone(&children));
+        before.keep(&[uses("late", Some(r#"{"a":1}"#))], "mac-1");
+        running(&before, "late").await;
+        let handed = replaced(&before);
+        let after = Services::new(&files, &sockets, Arc::clone(&children));
+        after.resume(&handed, "mac-1");
+        configured_with(&after, "late", r#"{"a":1}"#).await;
+        until(&after, "late", r#"mac-1 WHY_STARTED {"a":1}"#).await;
+
+        // Its config changed, and replaced before it took the new one.
+        after.keep(&[uses("late", Some(r#"{"a":2}"#))], "mac-1");
+        let handed = replaced(&after);
+        let next = Services::new(&files, &sockets, Arc::clone(&children));
+        next.resume(&handed, "mac-1");
+        configured_with(&next, "late", r#"{"a":2}"#).await;
+        let said = call(&next, "late").await.unwrap();
+        assert!(
+            said.ends_with("mac-1 WHY_CONFIG_CHANGED {\"a\":2}"),
+            "told as a config changed: {said}"
+        );
+
+        // Configured, and replaced: not given its config again.
+        let handed = replaced(&next);
+        let last = Services::new(&files, &sockets, Arc::clone(&children));
+        last.resume(&handed, "mac-1");
+        tokio::time::sleep(Duration::from_secs(3)).await;
+        assert_eq!(
+            call(&last, "late").await.unwrap(),
+            said,
+            "given its config twice"
+        );
+        last.stop().await;
     }
 }

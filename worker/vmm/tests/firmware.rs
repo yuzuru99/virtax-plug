@@ -421,3 +421,158 @@ async fn an_efi_machine_s_clocks_run_on_through_a_pause() {
     );
     tokio::task::spawn_blocking(move || drop(vm)).await.unwrap();
 }
+
+/// The counter the guest of worker/try/nested-inside.pl has reached, as it
+/// last printed it, waiting until it is past `past`: a guest that ended
+/// counts no more, and the wait says so.
+async fn counted(console: &mut Console, past: u64, patience: Duration) -> u64 {
+    let started = Instant::now();
+    loop {
+        let left = patience.saturating_sub(started.elapsed());
+        assert!(!left.is_zero(), "the guest's counter never passed {past}");
+        let line = console.wait("nest-counter: ", left).await;
+        // The console echoes what is typed, the guest's own text among it:
+        // only a line that is a count is one.
+        let said = line.trim_start_matches("nest-counter: ");
+        if let Ok(count) = said.trim().parse::<u64>()
+            && count > past
+        {
+            return count;
+        }
+    }
+}
+
+/// An efi machine that runs a guest of its own on its own KVM (the guest of
+/// worker/try/nested-inside.pl: a loop that adds to a counter in its memory,
+/// which the machine prints once a second on its console) is saved while
+/// that guest runs, and carried on from its state six times, as wakes from
+/// a hibernation and moves' carry-ons are: after each, the guest's counter
+/// goes on from where it was, and the state says the machine runs a
+/// hypervisor of its own. Some saves catch a processor inside that guest
+/// (its nested state kept), some between the guest's runs. VIRTAX_TRY_DISK names a raw image
+/// whose kernel has KVM (worker/try/nested fetches the one the nightly's
+/// operations stage boots); VIRTAX_TRY_USER logs in (root unless given),
+/// with VIRTAX_TRY_PASSWORD where it is asked one.
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "boots a cloud image by firmware and runs a guest inside it: needs root, nested KVM and the files that VIRTAX_TRY_* name"]
+async fn an_efi_machine_running_a_guest_of_its_own_carries_it_on() {
+    virtax_program::logs();
+    let cpus: u32 = optional("VIRTAX_TRY_CPUS").map_or(2, |cpus| cpus.parse().unwrap());
+    let size: u64 =
+        optional("VIRTAX_TRY_MEMORY_MIB").map_or(2048, |mib| mib.parse().unwrap()) << 20;
+    let user = optional("VIRTAX_TRY_USER").unwrap_or_else(|| "root".to_owned());
+    let password = optional("VIRTAX_TRY_PASSWORD");
+    let fittings = Fittings {
+        servers: Default::default(),
+        interrupt_controller: fitting::InterruptController::GicV3,
+        seen: None,
+        boot: fitting::Boot::Firmware {
+            firmware: HostFile::from(wanted("VIRTAX_TRY_FIRMWARE")),
+        },
+        taps: BTreeMap::new(),
+        memory: None,
+        files: BTreeMap::from([(
+            BlockName::from("root"),
+            HostFile::from(wanted("VIRTAX_TRY_DISK")),
+        )]),
+        state: None,
+        assets: None,
+    };
+    let backing = Backing::File(Arc::new(memory::plain(size).unwrap()));
+    let (mut console, out) = Console::open();
+    let (mut vm, _ended) = {
+        let (machine, fittings, backing) = (
+            machine(cpus, size, false, None),
+            fittings.clone(),
+            backing.clone(),
+        );
+        tokio::task::spawn_blocking(move || start(&machine, &fittings, &backing, out, None))
+            .await
+            .unwrap()
+    };
+    console.prompt(LOGIN, BOOT).await;
+    type_line(&vm, &user).await;
+    if let Some(password) = &password {
+        console.prompt("assword:", ANSWER).await;
+        type_line(&vm, password).await;
+    }
+    tokio::time::sleep(Duration::from_secs(2)).await;
+    let kvm = console
+        .run(
+            &vm,
+            "modprobe kvm_amd 2>/dev/null || modprobe kvm_intel 2>/dev/null; ls /dev/kvm",
+            "kvm",
+        )
+        .await;
+    assert!(
+        kvm.contains("/dev/kvm"),
+        "the machine has no KVM of its own: {kvm}"
+    );
+    type_line(&vm, "cat > /root/nested-inside.pl <<'VIRTAX_END'").await;
+    for line in include_str!("../../try/nested-inside.pl").lines() {
+        type_line(&vm, line).await;
+    }
+    type_line(&vm, "VIRTAX_END").await;
+    type_line(&vm, "perl /root/nested-inside.pl &").await;
+    let mut reached = counted(&mut console, 10, ANSWER).await;
+    println!("\nvirtax-try: the machine's own guest counts, at {reached}");
+
+    // Six carries, so that some of the saves catch a processor inside the
+    // machine's own guest, and some between its runs: at least one must have
+    // held its nested state, so that the path is proven, not only the flag
+    // (which stays once set, and on AMD is set by SVM on alone).
+    let mut with_nested = 0;
+    for carry in [
+        "a wake",
+        "a move",
+        "a second wake",
+        "a second move",
+        "a third wake",
+        "a third move",
+    ] {
+        reached = counted(&mut console, reached, ANSWER).await;
+        let _ = vm.pause();
+        let state = virtax_vmm::saved::decode(&virtax_vmm::saved::encode(
+            &vm.save().expect("saved with its guest running"),
+        ))
+        .unwrap();
+        let held: Vec<usize> = state
+            .processors
+            .iter()
+            .map(|processor| processor.nested.len())
+            .collect();
+        println!(
+            "\nvirtax-try: saved for {carry} at {reached}, the processors' nested state {held:?} bytes, seen with a hypervisor: {}",
+            state.hypervisor_seen
+        );
+        assert!(
+            state.hypervisor_seen,
+            "the machine was seen with its hypervisor"
+        );
+        if held.iter().any(|bytes| *bytes > 0) {
+            with_nested += 1;
+        }
+        tokio::task::spawn_blocking(move || drop(vm)).await.unwrap();
+        let (again, out) = Console::open();
+        console = again;
+        let (machine, fittings, backing) = (
+            machine(cpus, size, false, None),
+            fittings.clone(),
+            backing.clone(),
+        );
+        let (carried, _) = tokio::task::spawn_blocking(move || {
+            start(&machine, &fittings, &backing, out, Some(&state))
+        })
+        .await
+        .unwrap();
+        vm = carried;
+        let after = counted(&mut console, reached, ANSWER).await;
+        println!("\nvirtax-try: carried on as {carry}: the guest counts on, at {after}");
+    }
+    println!("\nvirtax-try: {with_nested} of the six saves held a processor's nested state");
+    assert!(
+        with_nested > 0,
+        "no save held a processor's nested state: only the flag was carried"
+    );
+    tokio::task::spawn_blocking(move || drop(vm)).await.unwrap();
+}

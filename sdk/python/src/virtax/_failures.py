@@ -1484,7 +1484,8 @@ class ApiUnreachable(UnavailableFailure):
 
 @dataclass(frozen=True, slots=True)
 class ConnectionLost(UnavailableFailure):
-    """The connection broke before the answer came: whether the call was carried out is not known."""
+    """The connection broke before the answer came, or a call whose answer is due at once had none within 60 seconds
+    (an upload, from the last piece it sent) and was given up: whether the call was carried out is not known."""
 
 
 @dataclass(frozen=True, slots=True)

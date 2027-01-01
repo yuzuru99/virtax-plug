@@ -395,7 +395,9 @@ async fn what_holding_a_machine_still_and_taking_its_state_costs() {
     for _ in 0..ROUNDS {
         let started = Instant::now();
         let _ = vm.pause();
-        let (state, steps) = vm.save_timed().expect("the state is taken");
+        let (state, steps) = vm
+            .save_timed(virtax_vmm::vm::InSmm::Refused)
+            .expect("the state is taken");
         let encoding = Instant::now();
         let bytes = virtax_vmm::saved::encode(&state);
         let encode = encoding.elapsed().as_micros();

@@ -61,6 +61,11 @@ pub struct State {
     pub ends: Mutex<HashMap<String, fn() -> Status>>,
     /// The methods that answer at once and hold their answers open until the caller ends its side, as control 0.1.7 did.
     pub held_open: Mutex<std::collections::HashSet<String>>,
+    /// The methods that, once asked, say nothing more while their connection lives: one that answers once never
+    /// answers, nor does a call both ways answer its headers, and a stream sends what it was given and then nothing.
+    pub silent: Mutex<std::collections::HashSet<String>>,
+    /// The methods that answer only this late.
+    pub late: Mutex<HashMap<String, Duration>>,
     /// The methods whose caller has ended its side.
     pub closed: Mutex<Vec<String>>,
     /// How each write's input came to its end, in order: "ended" as whole, or "cut".
@@ -79,6 +84,17 @@ pub fn lock<T>(mutex: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
 }
 
 impl State {
+    /// What a silent method or a late one does before it answers.
+    async fn held_back(&self, method: &str) {
+        if lock(&self.silent).contains(method) {
+            std::future::pending::<()>().await;
+        }
+        let late = lock(&self.late).get(method).copied();
+        if let Some(late) = late {
+            tokio::time::sleep(late).await;
+        }
+    }
+
     fn sender(&self) -> broadcast::Sender<c::Event> {
         lock(&self.events)
             .get_or_insert_with(|| broadcast::channel(64).0)
@@ -968,6 +984,10 @@ impl i::inside_server::Inside for Fake {
             ));
         }
         let mut incoming = request.into_inner();
+        if let Some(message) = incoming.message().await? {
+            self.state.asked("Inside.Exec", &message)?;
+        }
+        self.state.held_back("Inside.Exec").await;
         while let Some(message) = incoming.message().await? {
             self.state.asked("Inside.Exec", &message)?;
         }
@@ -1053,6 +1073,7 @@ impl i::inside_server::Inside for Fake {
         while let Some(message) = incoming.message().await? {
             self.state.asked("Inside.Call", &message)?;
         }
+        self.state.held_back("Inside.Call").await;
         Ok(Response::new(self.streamed("Inside.Call")))
     }
 
@@ -1174,6 +1195,7 @@ impl d::disk_server::Disk for Fake {
         request: Request<d::ReadyRequest>,
     ) -> Result<Response<model::Disk>, Status> {
         self.state.asked("Disk.Ready", request.get_ref())?;
+        self.state.held_back("Disk.Ready").await;
         Ok(Response::new(disk(&request.into_inner().disk)))
     }
 
@@ -1279,6 +1301,7 @@ impl n::network_server::Network for Fake {
         request: Request<n::ListRequest>,
     ) -> Result<Response<n::ListAnswer>, Status> {
         self.state.asked("Network.List", request.get_ref())?;
+        self.state.held_back("Network.List").await;
         Ok(Response::new(n::ListAnswer {
             networks: vec![network("net_1")],
         }))
@@ -1642,6 +1665,16 @@ impl Fake {
         lock(&self.state.held_open).insert(method.to_owned());
     }
 
+    /// This method, once asked, says nothing more while its connection lives.
+    pub fn silence(&self, method: &str) {
+        lock(&self.state.silent).insert(method.to_owned());
+    }
+
+    /// This method answers only this late.
+    pub fn late(&self, method: &str, late: Duration) {
+        lock(&self.state.late).insert(method.to_owned(), late);
+    }
+
     /// Whether the caller of this method has ended its side.
     pub fn closed(&self, method: &str) -> bool {
         lock(&self.state.closed)
@@ -1688,7 +1721,11 @@ impl Fake {
         let end = lock(&self.state.ends)
             .get(method)
             .map(|status| Err(status()));
-        Box::pin(tokio_stream::iter(sent.into_iter().chain(end)))
+        let sent = tokio_stream::iter(sent.into_iter().chain(end));
+        if lock(&self.state.silent).contains(method) {
+            return Box::pin(sent.chain(tokio_stream::pending()));
+        }
+        Box::pin(sent)
     }
 }
 
@@ -1712,6 +1749,7 @@ impl api::fs::fs_server::Fs for Fake {
                 Ok(Some(message)) => self.state.asked("Fs.Write", &message)?,
                 Ok(None) => {
                     lock(&self.state.writes_ended).push("ended");
+                    self.state.held_back("Fs.Write").await;
                     break;
                 }
                 Err(status) => {

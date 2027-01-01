@@ -5,6 +5,11 @@ package virtax.init;
 import "virtax/init/init.proto";
 
 service Guest {
+  // Gives the service its config: when init has started it, and again
+  // whenever the config changes. It may also be called again with a config
+  // the service was already given, and with WHY_STARTED again when the first
+  // call was not answered, as after init's library is replaced while the
+  // call was under way. A service applies such a call as it applies any.
   rpc Configure(ConfigureRequest) returns (ConfigureAnswer);
   rpc Hook(HookRequest) returns (HookAnswer);
 }

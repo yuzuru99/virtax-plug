@@ -67,6 +67,10 @@ pub enum Source {
     /// A disk of a machine that never ran here waits to be let go until the
     /// storage server says, on its new link, whether it holds such a disk.
     LinkWord,
+    /// A save of the machine was refused: its processors are in system
+    /// management mode while it runs a hypervisor of its own, which KVM
+    /// cannot be given back whole.
+    InSmm,
     /// The machine's disks wait to be opened until this worker's view of the
     /// cluster has caught up, as it does right after the worker started, or
     /// until the worker can follow the cluster again.

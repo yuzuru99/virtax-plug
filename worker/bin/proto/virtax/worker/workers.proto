@@ -127,6 +127,11 @@ message ExpectAnswer {
   // (`part` and `parts` in LastChunk). A worker that does not say so is sent
   // it on one call, as before.
   bool parts = 3;
+  // The newest version of a machine's saved state this worker's vmm reads:
+  // a machine whose state may be saved in a newer one (`saved_in` in
+  // AsBuilt) is not moved here, and is told so before it is held still. 0
+  // from a worker that does not say, which reads version 1 alone.
+  uint32 reads = 4;
 }
 
 // One run of a chunk that carries several: `len` bytes from `at`, which are
@@ -285,6 +290,9 @@ message RunRequest {
   // sent of it is no longer here. Only to such a worker is that told (as
   // NOT_FOUND); any other is refused as not run yet, as before.
   bool sends_again = 3;
+  // Once said that the machine was moved without the hypervisor it runs
+  // itself, by builds that were never released: its saved state says so.
+  reserved 4;
 }
 
 message RunAnswer {

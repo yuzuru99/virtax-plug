@@ -2,7 +2,10 @@
 
 from __future__ import annotations
 
+from datetime import timedelta
+
 from virtax import _given
+from virtax._bound import Bound
 from virtax._common import ref
 from virtax._convert import decode, encode
 from virtax._ids import MachineId, NodeName
@@ -89,7 +92,7 @@ class AsyncCluster:
             encode(request.applies, applies, "applies.")
         return read_member(await self._wire.unary(JOIN, request))
 
-    async def drain(self, node: NodeRef, *, wait: bool = False) -> Member:
+    async def drain(self, node: NodeRef, *, wait: bool = False, timeout: timedelta | None = None) -> Member:
         """Proposes that the worker is draining: it takes no new machines, and the leader has every machine that runs
         or is paused on it moved to another worker, a few at a time. It is drained when no machine is on it any more.
         A machine that no other worker covers stays where it is, running, and says why in its waiting; the worker
@@ -99,9 +102,12 @@ class AsyncCluster:
         meanwhile undrained it, with the worker serving again, as a wait on a machine ends when someone has asked for
         something else of it. It follows the node's events from before the call is made and reads the node at each,
         and every three seconds beside them, with no time limit of its own; giving the wait up gives up only the wait,
-        never the drain. A read that shows the worker serving ends the wait only once a read in it has shown the
-        worker draining: before, it may be answered by a control node that has not applied the drain yet."""
+        never the drain. A `timeout` gives it up with TimeoutError once that time has passed since the call was made,
+        the node read at least once; one without `wait=True` is refused. A read that shows the worker serving ends
+        the wait only once a read in it has shown the worker draining: before, it may be answered by a control node
+        that has not applied the drain yet."""
         request = cluster_pb2.DrainRequest(node=node_name(node, "node"))
+        bound = Bound.waited(timeout, wait)
         if not wait:
             return read_member(await self._wire.unary(DRAIN, request))
         async with AsyncFollowing(self._wire, node=request.node) as following:
@@ -114,7 +120,8 @@ class AsyncCluster:
                 if now.membership == "serving" and seen_draining:
                     return now
                 seen_draining = seen_draining or now.membership == "draining"
-                await following.next(READ_EVERY)
+                bound.check()
+                await following.next(bound.within(READ_EVERY))
 
     async def exclude(self, node: NodeRef) -> Member:
         """Proposes that placement no longer picks the worker for a machine, whether new, waking or moving; the

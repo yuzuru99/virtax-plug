@@ -60,6 +60,112 @@ async fn a_machine_the_other_worker_does_not_run_is_asked_back_and_runs_on_here(
     );
 }
 
+/// A machine that took up a hypervisor of its own after its processors were
+/// last looked at says version 1 before the move, and goes to a worker of a
+/// build before; its state, saved with the nested state, is of version 2,
+/// which that worker's vmm refuses at the restore: the machine is asked
+/// back, and runs on here, its disks this worker's again.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_machine_whose_state_of_version_two_a_worker_before_refuses_is_asked_back_and_runs_on_here()
+ {
+    let name = "prepared-never-runs-version-two-reads-unsaid-back";
+    let handed = hand_over_ending(
+        name,
+        Some(vmm::AsBuilt {
+            saved_in: 1,
+            ..built()
+        }),
+        "worker-0",
+    )
+    .await;
+    assert_eq!(handed.pauses, 1, "it was held still for the move");
+    assert_eq!(asked_back(name), 1, "asked back once");
+    assert_eq!(
+        handed.phases,
+        vec![i32::from(machine::Phase::Running)],
+        "it runs on here"
+    );
+    let machine = &handed.state.machines[&MachineId::from(name)];
+    assert_eq!(
+        machine.on,
+        Some("worker-0".into()),
+        "the cluster has it here"
+    );
+    let volume = format!("{name}.root");
+    assert!(
+        !handed
+            .here
+            .lock()
+            .unwrap()
+            .disks
+            .iter()
+            .any(|(what, of)| *what == "give up" && *of == volume),
+        "its disks are never given up here: they are this worker's again"
+    );
+}
+
+/// A machine whose processors stay in system management mode with a
+/// hypervisor of its own on cannot keep itself on its worker: the first
+/// move's save is refused, the move ends and the machine runs on here,
+/// saying why in the vmm's words; asked again past the patience, as a drain
+/// asks, it is saved without that hypervisor, said so, and moves.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_machine_held_in_smm_with_a_hypervisor_is_moved_without_it_once_the_patience_is_past() {
+    let name = "prepared-in-smm";
+    let handed = hand_over_ending(name, Some(built()), "worker-1").await;
+    let asked: Vec<bool> = super::SAVED_IN_SMM
+        .lock()
+        .unwrap()
+        .iter()
+        .filter(|(machine, _)| machine == name)
+        .map(|(_, without)| *without)
+        .collect();
+    assert_eq!(
+        asked,
+        vec![false, true],
+        "refused once, then asked without its hypervisor"
+    );
+    let [why] = handed.stayed.as_slice() else {
+        panic!(
+            "the first move ends once, and says why: {:?}",
+            handed.stayed
+        );
+    };
+    for named in [
+        "system management mode",
+        "stop it, which boots it from its disks",
+    ] {
+        assert!(why.contains(named), "it names {named}: {why}");
+    }
+    let machine = &handed.state.machines[&MachineId::from(name)];
+    assert_eq!(machine.on, Some("worker-1".into()), "the move went through");
+}
+
+/// A machine that restarts itself between the asks of a move (VMXON, an SMI
+/// to itself, a spin, a reset, again) has the patience run on: a restart of
+/// the machine's own is no new run of it, and the next ask past the
+/// patience saves it without its hypervisor as for any other.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_machine_held_in_smm_that_restarts_itself_between_the_asks_is_moved_once_the_patience_is_past()
+ {
+    let name = "prepared-in-smm-restarted";
+    let handed = hand_over_ending(name, Some(built()), "worker-1").await;
+    let asked: Vec<bool> = super::SAVED_IN_SMM
+        .lock()
+        .unwrap()
+        .iter()
+        .filter(|(machine, _)| machine == name)
+        .map(|(_, without)| *without)
+        .collect();
+    assert_eq!(
+        asked,
+        vec![false, true],
+        "refused once, then asked without its hypervisor though it restarted"
+    );
+    let machine = &handed.state.machines[&MachineId::from(name)];
+    assert_eq!(machine.on, Some("worker-1".into()), "the move went through");
+}
+
 /// A machine wanted hibernated by the time it is brought back is hibernated
 /// from the copy this worker holds, not let run.
 #[tokio::test(flavor = "multi_thread")]
@@ -775,5 +881,77 @@ async fn a_move_after_a_switch_whose_disks_could_not_be_opened_is_tried_again() 
             .any(|why| why.contains("as it said before in this run of it")),
         "never called off for an earlier word: {:?}",
         handed.stayed
+    );
+}
+
+/// The saves asked of `name`'s vmm while it was held in system management
+/// mode: each without its hypervisor or not.
+fn saved_in_smm(name: &str) -> Vec<bool> {
+    super::SAVED_IN_SMM
+        .lock()
+        .unwrap()
+        .iter()
+        .filter(|(machine, _)| machine == name)
+        .map(|(_, without)| *without)
+        .collect()
+}
+
+/// A machine held in system management mode that moves through a point is
+/// saved without its hypervisor, once the patience is past, as one that
+/// switches with no point is: the state it moves in says so itself.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_machine_held_in_smm_moved_through_a_point_is_saved_without_its_hypervisor() {
+    let name = "point-in-smm";
+    let handed = hand_over_ending(name, None, "worker-1").await;
+    let machine = &handed.state.machines[&MachineId::from(name)];
+    assert_eq!(machine.on, Some("worker-1".into()), "the move went through");
+    assert_eq!(saved_in_smm(name), vec![false, true]);
+}
+
+/// A machine held in system management mode whose save without its
+/// hypervisor then fails otherwise (its memory not read) runs on here
+/// whole: what is said on it is the refusal's, never that it was moved
+/// without that hypervisor.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_machine_whose_save_without_its_hypervisor_fails_says_the_refusal_not_the_move() {
+    let name = "prepared-in-smm-save-fails";
+    let _ = hand_over_ending(name, Some(built()), "worker-0").await;
+    assert_eq!(
+        saved_in_smm(name),
+        vec![false, true],
+        "asked without it, and failed"
+    );
+    let said = crate::waiting::reason(&MachineId::from(name), crate::waiting::Source::InSmm);
+    assert!(
+        said.as_deref().is_some_and(
+            |said| said.contains("cannot be saved") && !said.contains("it was moved without")
+        ),
+        "{said:?}"
+    );
+}
+
+/// A machine saved without its hypervisor whose move is undone (the worker
+/// it moved to does not run it, and it is brought back) runs on here with
+/// that hypervisor: what is said on it no longer says it was moved without
+/// it, but that its move was called off.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_machine_saved_without_its_hypervisor_and_brought_back_says_its_move_was_called_off() {
+    let name = "prepared-in-smm-never-runs-back";
+    let handed = hand_over_ending(name, Some(built()), "worker-0").await;
+    assert!(
+        saved_in_smm(name).contains(&true),
+        "it was saved without its hypervisor"
+    );
+    assert_eq!(
+        handed.phases.last(),
+        Some(&i32::from(machine::Phase::Running)),
+        "it runs on here"
+    );
+    let said = crate::waiting::reason(&MachineId::from(name), crate::waiting::Source::InSmm);
+    assert!(
+        said.as_deref().is_some_and(
+            |said| said.contains("called off") && !said.contains("it was moved without")
+        ),
+        "{said:?}"
     );
 }

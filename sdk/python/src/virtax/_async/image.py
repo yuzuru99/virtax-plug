@@ -3,7 +3,9 @@
 from __future__ import annotations
 
 from collections.abc import Mapping, Sequence
+from datetime import timedelta
 
+from virtax._bound import Bound
 from virtax._common import ref
 from virtax._failures import NeverReady, NoSuchDevice, PointFailed, raised
 from virtax._ids import DiskId
@@ -12,9 +14,9 @@ from virtax._types.machine import FromEfi, FromOci, FromPoint
 from virtax._types.point import Point
 from virtax._types.secret import SecretRef
 
+from . import point as _point
 from ._wire import AsyncWire
 from .disk import AsyncDisks
-from .point import AsyncPoints
 
 
 def _made(disk: Disk) -> Disk:
@@ -25,11 +27,12 @@ def _made(disk: Disk) -> Disk:
 
 class AsyncImages:
     """Boot disks made and waited for in one call, answering what client.machine.create takes. Giving the wait up gives
-    up only the wait, never the disk."""
+    up only the wait, never the disk. A `timeout` is one for the whole call, however many things it makes and waits
+    for: once that time has passed since the call was made it is given up with TimeoutError, and what it made stays."""
 
     def __init__(self, wire: AsyncWire) -> None:
+        self._wire = wire
         self._disks = AsyncDisks(wire)
-        self._points = AsyncPoints(wire)
 
     async def oci(
         self,
@@ -40,13 +43,21 @@ class AsyncImages:
         name: str | None = None,
         labels: Mapping[str, str] | None = None,
         tags: Sequence[str] | None = None,
+        timeout: timedelta | None = None,
     ) -> FromOci:
         """A boot disk made from the OCI image IMAGE, such as docker.io/library/nginx:1.27, and waited for:
         disk.from_image then disk.ready, with `credentials` and `architecture` as from_image takes them. It answers an
         oci machine of that disk, with what the image says to run; a disk that could not be made ends it with
         NeverReady."""
-        disk = await self._disks.from_image(
-            image, credentials=credentials, architecture=architecture, name=name, labels=labels, tags=tags, wait=True
+        disk = await self._disks._from_image(
+            image,
+            credentials=credentials,
+            architecture=architecture,
+            name=name,
+            labels=labels,
+            tags=tags,
+            wait=True,
+            bound=Bound(timeout),
         )
         made = _made(disk)
         return FromOci(disk=made.id, says=made.says)
@@ -58,17 +69,22 @@ class AsyncImages:
         name: str | None = None,
         labels: Mapping[str, str] | None = None,
         tags: Sequence[str] | None = None,
+        timeout: timedelta | None = None,
     ) -> FromEfi:
         """A boot disk made from the raw disk image URL serves, and waited for: disk.from_url then disk.ready. It
         answers an efi machine of that disk; a disk that could not be made ends it with NeverReady."""
-        disk = await self._disks.from_url(url, name=name, labels=labels, tags=tags, wait=True)
+        bound = Bound(timeout)
+        disk = await self._disks._from_url(url, name=name, labels=labels, tags=tags, wait=True, bound=bound)
         return FromEfi(disk=_made(disk).id)
 
-    async def point(self, point: Point | str, *, disk: Disk | DiskId | str | None = None) -> FromPoint:
+    async def point(
+        self, point: Point | str, *, disk: Disk | DiskId | str | None = None, timeout: timedelta | None = None
+    ) -> FromPoint:
         """What carries on from POINT: point.ready, then, unless `disk` is given, disk.copy of the point's boot disk and
         disk.ready. A point that can never become ready ends it with PointFailed, a copy that could not be made with
         NeverReady."""
-        ready = await self._points.ready(point)
+        bound = Bound(timeout)
+        ready = await _point.ready(self._wire, ref(point, "point"), bound)
         if ready.failed is not None:
             raise raised(
                 PointFailed(point=ready.id, why=ready.failed), "the point could not be kept, and never becomes ready"
@@ -78,5 +94,5 @@ class AsyncImages:
         boot = next((one.disk for one in ready.disks if one.name == "boot"), None)
         if boot is None:
             raise raised(NoSuchDevice(name="boot"), "the point has no boot disk")
-        copy = _made(await self._disks.copy(boot, wait=True))
+        copy = _made(await self._disks._copy(boot, name=None, labels=None, tags=None, wait=True, bound=bound))
         return FromPoint(point=ready.id, disk=copy.id)

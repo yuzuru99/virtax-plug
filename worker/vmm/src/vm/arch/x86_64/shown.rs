@@ -42,6 +42,14 @@ impl Shown {
         Self(shown)
     }
 
+    /// Whether the machine is shown VMX (CPUID leaf 1, ECX bit 5): a
+    /// hypervisor it runs itself may hold VMX operation on its processors.
+    pub fn shows_vmx(&self) -> bool {
+        self.0
+            .get(&(1, 0, Register::Ecx))
+            .is_some_and(|bits| bits & (1 << 5) != 0)
+    }
+
     /// All a host whose KVM supports `supported` can show a machine.
     pub fn of_host(supported: &CpuId) -> Self {
         let mut shown = BTreeMap::new();

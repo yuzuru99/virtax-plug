@@ -22,6 +22,19 @@ message State {
   // The slots whose device was taken away before the machine let go of it,
   // and whose eject it still owes: none from a build before.
   repeated uint32 owed = 13;
+  // x86-64: the machine's processors were seen to hold a hypervisor it runs
+  // itself, now or before (sampled as they ran, or a processor saved with
+  // its nested state): kept by the machine wherever it runs on, so that a
+  // move of it to a worker whose vmm cannot read the nested state is
+  // refused before it is held. False from a build before.
+  bool hypervisor_seen = 14;
+  // x86-64: a processor was taken without the hypervisor the machine runs
+  // itself, as a save asked so does with one held in system management mode
+  // (its nested state left out, so the state is of version 1). The machine's
+  // vmm says so after a restore of it, until its next whole save, wherever
+  // the state went: a move, a point, a still copy. A build before reads the
+  // state without it, as one with no nested state; false from it.
+  bool taken_without_hypervisor = 15;
 }
 
 enum Architecture {
@@ -45,6 +58,11 @@ message Processor {
   uint32 tsc_khz = 11;
   // arm64: every register KVM_GET_REG_LIST names, as KVM_GET_ONE_REG reads it.
   repeated Register registers = 12;
+  // x86-64: what the processor holds of a hypervisor the machine runs itself
+  // (VMX operation, or its own guest running on it), as KVM_GET_NESTED_STATE
+  // gives it; empty where it holds none, and always on arm64. A state with
+  // any is of version 2, which a vmm that knows no such state refuses.
+  bytes nested = 13;
 }
 
 message Register {

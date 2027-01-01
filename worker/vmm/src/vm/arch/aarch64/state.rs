@@ -25,6 +25,24 @@ pub struct Host {
 }
 
 impl Host {
+    /// No arm64 machine is looked at for a hypervisor of its own: KVM keeps
+    /// no nested state here, and this vmm asks for no EL2.
+    pub fn watches_hypervisors(&self) -> bool {
+        false
+    }
+}
+
+/// An arm64 processor never holds a hypervisor its machine runs itself.
+pub fn holds_a_hypervisor_now(_vcpu: &kvm_ioctls::VcpuFd) -> bool {
+    false
+}
+
+/// An arm64 processor never ran one as it was saved.
+pub fn ran_a_hypervisor(_saved: &saved::Processor) -> bool {
+    false
+}
+
+impl Host {
     pub fn new(kvm: &Kvm) -> anyhow::Result<Self> {
         Ok(Self {
             shown: offered(kvm)?,
@@ -40,6 +58,16 @@ pub fn msrs_here() -> anyhow::Result<Vec<u32>> {
 
 /// None on arm64.
 pub fn msrs_carried() -> Vec<u32> {
+    Vec::new()
+}
+
+/// None on arm64: no VMX, and no nested state to check against them.
+/// No arm64 machine is given VMX capabilities: there is nothing to try.
+pub fn vmx_taken(_given: &[saved::Msr]) -> Result<(), String> {
+    Ok(())
+}
+
+pub fn vmx_capabilities() -> Vec<saved::Msr> {
     Vec::new()
 }
 
@@ -157,6 +185,16 @@ fn events_of(bytes: &[u8]) -> anyhow::Result<Option<kvm_vcpu_events>> {
     Ok(Some(events))
 }
 
+/// [`save_processor`]: an arm64 processor holds no hypervisor of its own,
+/// in system management mode or out of it.
+pub fn save_processor_as(
+    vcpu: &VcpuFd,
+    host: &Host,
+    _in_smm: crate::vm::InSmm,
+) -> anyhow::Result<(saved::Processor, bool)> {
+    save_processor(vcpu, host).map(|processor| (processor, false))
+}
+
 pub fn save_processor(vcpu: &VcpuFd, _host: &Host) -> anyhow::Result<saved::Processor> {
     let registers = register_list(vcpu)?
         .into_iter()
@@ -171,6 +209,11 @@ pub fn save_processor(vcpu: &VcpuFd, _host: &Host) -> anyhow::Result<saved::Proc
     let events = vcpu
         .get_vcpu_events()
         .context("cannot read a processor's pending exceptions")?;
+    // Nothing of a hypervisor the machine runs itself is carried, and none
+    // is held: KVM keeps no nested state on arm64 (KVM_GET_NESTED_STATE is
+    // x86's), and this vmm asks it for no EL2 for a machine's processors
+    // (KVM_ARM_VCPU_HAS_EL2), so a machine's own kernel runs at EL1 and has
+    // no guest of its own. `nested` stays empty.
     Ok(saved::Processor {
         mp_state: state.mp_state.to_le_bytes().to_vec(),
         registers,

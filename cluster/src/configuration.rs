@@ -683,6 +683,18 @@ fn thirty_seconds() -> Seconds {
     Seconds(30)
 }
 
+/// The least `dead_after` is taken as: three of the reports a worker or an
+/// ingress node sends every ten seconds, so that a living node is never
+/// found dead between two of its reports, nor after one of them lost. The
+/// installer refuses less; a control node given less takes this and says so.
+pub const DEAD_AFTER_AT_LEAST: Seconds = Seconds(30);
+
+/// The `dead_after` a node's health is judged by: the configuration's, and
+/// never less than [`DEAD_AFTER_AT_LEAST`].
+pub fn dead_after_taken(given: Seconds) -> Seconds {
+    Seconds(given.0.max(DEAD_AFTER_AT_LEAST.0))
+}
+
 fn an_hour() -> Seconds {
     Seconds(60 * 60)
 }

@@ -655,3 +655,58 @@ fn a_save_is_under_way_while_its_report_is_on_its_way_and_not_once_its_places_ar
         );
     }
 }
+
+/// Waits until what is said on `machine` of its processors in system
+/// management mode is `wanted`.
+async fn smm_said(machine: &str, wanted: impl Fn(Option<&str>) -> bool, what: &str) {
+    let id = MachineId::from(machine);
+    tokio::time::timeout(Duration::from_secs(20), async {
+        while !wanted(crate::waiting::reason(&id, crate::waiting::Source::InSmm).as_deref()) {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .unwrap_or_else(|_| {
+        panic!(
+            "{what}: {:?}",
+            crate::waiting::reason(&id, crate::waiting::Source::InSmm)
+        )
+    });
+}
+
+/// A machine carried on from a point whose state was taken without the
+/// hypervisor it ran itself says so here, from that state alone: no worker
+/// it came from tells this one anything. What this worker said is gone when
+/// it starts again, and is said again from the vmm; a whole save takes it
+/// off.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_machine_from_a_point_taken_without_its_hypervisor_says_so_from_the_state_alone() {
+    let bench = Bench::new().await;
+    bench.create("m-taken-without", "10.64.0.3").await;
+    want(&bench.local, phase_of("m-taken-without", Phase::Running)).await;
+    captured(&bench, "m-taken-without", "p-taken-without").await;
+    want(
+        &bench.local,
+        Want::CarryOn {
+            point: "p-taken-without".into(),
+            machine: "n-from-without".into(),
+        },
+    )
+    .await;
+    want(&bench.local, phase_of("n-from-without", Phase::Running)).await;
+    let moved = |said: Option<&str>| {
+        said.is_some_and(|said| said.contains("it was moved without that hypervisor"))
+    };
+    smm_said("n-from-without", moved, "said from the state").await;
+    // As a restart of this worker forgets what it said: its vmm says it again.
+    crate::waiting::forget(&MachineId::from("n-from-without"));
+    smm_said("n-from-without", moved, "said again after a restart").await;
+    captured(&bench, "n-from-without", "q-whole").await;
+    smm_said(
+        "n-from-without",
+        |said| said.is_none(),
+        "a whole save takes it off",
+    )
+    .await;
+    bench.end().await;
+}

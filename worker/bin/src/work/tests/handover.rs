@@ -433,6 +433,10 @@ pub(super) async fn hand_over_shaped(
         Some(here) => peers.msrs(here),
         None => peers,
     };
+    let peers = match super::shown::vmx_for(name) {
+        Some(here) => peers.vmx(super::shown::taken_as_kvm(here)),
+        None => peers,
+    };
     let peer_serving = {
         let (at, stop, taken) = (peer_at.clone(), stop.clone(), Arc::clone(&taken));
         tokio::spawn(async move {
@@ -713,8 +717,36 @@ pub(super) async fn hand_over_shaped(
             .unwrap();
     }
     let mut brought_mid = false;
+    let mut asked_again = false;
     tokio::time::timeout(Duration::from_secs(10), async {
         loop {
+            // A machine whose move was called off (its processors in system
+            // management mode) is asked to move again once a while has
+            // passed, as a drain asks again.
+            if name.contains("-in-smm") && !asked_again {
+                let called_off = {
+                    let state = local.state();
+                    let machine = &state.machines[&MachineId::from(name)];
+                    machine.moving.is_none() && machine.on == Some("worker-0".into())
+                };
+                if called_off {
+                    asked_again = true;
+                    // One that restarts itself between the asks is asked
+                    // again only once a look has seen it restart.
+                    tokio::time::sleep(match name.contains("-restarted") {
+                        true => crate::work::TICK + crate::work::IN_SMM_PATIENCE,
+                        false => crate::work::IN_SMM_PATIENCE,
+                    })
+                    .await;
+                    local
+                        .change(|state| {
+                            if let Some(m) = state.machines.get_mut(&MachineId::from(name)) {
+                                m.moving = Some("worker-1".into());
+                            }
+                        })
+                        .unwrap();
+                }
+            }
             if name.contains("back-mid") && !brought_mid {
                 let sent = super::LASTS
                     .lock()
@@ -1099,6 +1131,8 @@ async fn the_worker_a_machine_moves_to_is_told_how_its_vmm_here_has_it_built() {
         assets: Some("the assets the machine sees".into()),
         shown: "leaf 0x7.0 Ebx 0x1".into(),
         msrs: vec![0x10, 0x1db],
+        vmx: Vec::new(),
+        saved_in: 0,
     };
     let Handed {
         expected, shows, ..

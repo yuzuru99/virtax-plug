@@ -4,8 +4,10 @@ from __future__ import annotations
 
 import builtins
 from collections.abc import Mapping, Sequence
+from datetime import timedelta
 
 from virtax import _given
+from virtax._bound import Bound
 from virtax._common import describe, matching, ref
 from virtax._convert import decode, given
 from virtax._ids import AddressBlock, CertificateId, HostName, MachineId
@@ -26,7 +28,7 @@ POINT = Method(_HOST, "Point", host_pb2.PointRequest, ingress_pb2.Host)
 CERTIFY = Method(_HOST, "Certify", host_pb2.CertifyRequest, ingress_pb2.Host)
 ALLOW = Method(_HOST, "Allow", host_pb2.AllowRequest, ingress_pb2.Host)
 PROXY_PROTOCOL = Method(_HOST, "ProxyProtocol", host_pb2.ProxyProtocolRequest, ingress_pb2.Host)
-READY = Method(_HOST, "Ready", host_pb2.ReadyRequest, ingress_pb2.Host)
+READY = Method(_HOST, "Ready", host_pb2.ReadyRequest, ingress_pb2.Host, waits=True)
 REMOVE = Method(_HOST, "Remove", host_pb2.RemoveRequest, host_pb2.RemoveAnswer)
 
 HostRef = Host | str
@@ -148,9 +150,16 @@ class AsyncHosts:
         request = host_pb2.ProxyProtocolRequest(host=ref(host, "host"), on=_given.flag("on", on))
         return decode(Host, await self._wire.unary(PROXY_PROTOCOL, request))
 
-    async def ready(self, host: HostRef) -> Host:
-        """HOST once it is ready, however long that takes."""
-        return decode(Host, await self._wire.unary(READY, host_pb2.ReadyRequest(host=ref(host, "host"))))
+    async def ready(self, host: HostRef, *, timeout: timedelta | None = None) -> Host:
+        """HOST once it is ready, however long that takes; given `timeout`, the wait is given up with TimeoutError
+        once that time has passed, the host read at least once. Only the wait ends."""
+        bound = Bound(timeout)
+        name = ref(host, "host")
+        if bound.left() is not None:
+            now = decode(Host, await self._wire.unary(GET, host_pb2.GetRequest(host=name)))
+            if now.ready:
+                return now
+        return decode(Host, await self._wire.unary(READY, host_pb2.ReadyRequest(host=name), bound))
 
     async def remove(self, host: HostRef) -> str:
         """Removes HOST, with its records and the certificate that was issued for it alone; the connections through it

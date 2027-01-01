@@ -726,6 +726,7 @@ impl ClusterSpec {
         check_host_services_apart(&self.cluster.host_services)?;
         check_control_count(self.control.len())?;
         check_move_still(self.cluster.move_still, self.cluster.move_still_at_most)?;
+        check_dead_after(self.cluster.dead_after)?;
 
         let mut names = BTreeSet::new();
         for node in &self.control {
@@ -1560,6 +1561,21 @@ fn check_file_pools(workers: &[WorkerNode]) -> Result<()> {
         workers.len(),
         files.join(", ")
     )
+}
+
+/// A `dead_after` under three of a node's reports, which come ten seconds
+/// apart, would have the cluster find living nodes dead between two of
+/// them: refused, in the setting's words, before any change.
+fn check_dead_after(dead_after: Option<u64>) -> Result<()> {
+    let least = virtax_cluster::configuration::DEAD_AFTER_AT_LEAST.0;
+    if let Some(seconds) = dead_after
+        && seconds < least
+    {
+        bail!(
+            "cluster.dead_after = {seconds} is less than {least} seconds: a worker or an ingress node reports every ten seconds, and one under three reports would be found dead between two of them"
+        );
+    }
+    Ok(())
 }
 
 fn check_move_still(still: Option<f64>, at_most: Option<f64>) -> Result<()> {

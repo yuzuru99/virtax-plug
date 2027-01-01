@@ -14,6 +14,7 @@ import grpc
 from google.protobuf.message import Message
 
 from virtax import _status
+from virtax._bound import Bound
 from virtax._dial import dialing
 from virtax._failures import (
     ApiUnreachable,
@@ -35,6 +36,9 @@ Item = TypeVar("Item")
 
 LEADER_WAIT = 10.0
 """How long a call refused because no control node leads is made again before the caller is given that failure."""
+ANSWERED_WITHIN = 60.0
+"""How long a call whose answer is due at once is given for it, and an upload from the last piece it sent: past it the
+call fails as its connection lost (ConnectionLost) and is given up. A call that waits by design has no such bound."""
 FIRST_PAUSE = 0.2
 LONGEST_PAUSE = 1.0
 FOLLOWED_WITHIN = 1.0
@@ -46,12 +50,14 @@ _LABEL = re.compile(r"^(?!-)[A-Za-z0-9-]{1,63}(?<!-)$")
 
 @dataclass(frozen=True)
 class Method(Generic[Request, Answer]):
-    """One operation of the control API: its service, its name and the messages it takes and answers."""
+    """One operation of the control API: its service, its name and the messages it takes and answers; `waits` for one
+    that answers once something has happened, however long that takes, and so has no bound of its own."""
 
     service: str
     name: str
     request: type[Request]
     answer: type[Answer]
+    waits: bool = False
 
     @property
     def path(self) -> str:
@@ -240,14 +246,37 @@ class AsyncWire:
             return raised(ConnectionLost(), f"the connection to {at} broke before it answered")
         return _status.failure_of(error.code(), error.details() or "", trailers)
 
-    async def unary(self, method: Method[Request, Answer], request: Request) -> Answer:
-        """The one call METHOD is, answered."""
+    def unanswered(self, within: float) -> VirtaxError:
+        """A call not answered within WITHIN seconds, given up: failed as its connection lost, as `failed` does."""
+        if self._outside is None:
+            self._move_on()
+        at = "a control node" if self._outside is None else f"the API at {self._outside}"
+        return raised(ConnectionLost(), f"{at} did not answer within {within:g} s, and the call was given up")
+
+    async def unary(self, method: Method[Request, Answer], request: Request, bound: Bound | None = None) -> Answer:
+        """The one call METHOD is, answered. BOUND, for a call that waits by design, cuts its wait short: once its
+        time has run out the call is given up with TimeoutError."""
         await self._open()
         waiting = _Waiting()
         while True:
+            within = None if method.waits else ANSWERED_WITHIN
+            left = bound.left() if bound is not None else None
+            cut = left is not None and (within is None or left < within)
+            if cut:
+                if left is not None and left <= 0 and bound is not None:
+                    raise bound.ran_out()
+                within = left
             channel = await self._ready(waiting)
             try:
-                return await channel.unary(method.path, request, method.serialize, method.deserialize, self._metadata)
+                return await channel.unary(
+                    method.path, request, method.serialize, method.deserialize, self._metadata, within
+                )
+            except io.Unanswered:
+                if cut and bound is not None:
+                    raise bound.ran_out() from None
+                failure = self.unanswered(ANSWERED_WITHIN)
+                await self.found_again()
+                raise failure from None
             except io.RpcError as error:
                 pause = waiting.again(error)
                 if pause is not None and not self._closed:
@@ -274,7 +303,13 @@ class AsyncWire:
                 raise
 
         try:
-            return await channel.upload(method.path, sent(), method.serialize, method.deserialize, self._metadata)
+            return await channel.upload(
+                method.path, sent(), method.serialize, method.deserialize, self._metadata, ANSWERED_WITHIN
+            )
+        except io.Unanswered:
+            failure = self.unanswered(ANSWERED_WITHIN)
+            await self.found_again()
+            raise failure from None
         except io.RpcError as error:
             if kept:
                 raise kept[0] from None
@@ -296,9 +331,12 @@ class AsyncWire:
         request: Request,
         convert: Callable[[Answer], Item],
         within: float | None = None,
+        *,
+        due: bool = False,
     ) -> AsyncStream[Item]:
         """A call that answers a stream, given once the API has answered it: its refusal is this call's failure.
-        With WITHIN, a stream the API has not started within that many seconds fails, TimedOut, and is called off."""
+        With WITHIN, a stream the API has not started within that many seconds fails, TimedOut, and is called off.
+        DUE, for a stream whose answer is due at once: each of its items is due within the bound."""
         await self._open()
         waiting = _Waiting()
         while True:
@@ -315,7 +353,7 @@ class AsyncWire:
             if not started:
                 streaming.cancel()
                 raise raised(TimedOut(), f"the cluster's {method.name.lower()} did not start within {within:g} s")
-            return AsyncStream(self, streaming, convert)
+            return AsyncStream(self, streaming, convert, ANSWERED_WITHIN if due else None)
 
     async def duplex(
         self,
@@ -325,17 +363,25 @@ class AsyncWire:
         within: float | None = None,
     ) -> AsyncDuplex[Request, Item]:
         """A call sent a stream that answers one, sent FIRST and given once the API has answered it: its refusal is
-        this call's failure. A leader's change is not waited out: what was sent may have been carried out."""
+        this call's failure. A leader's change is not waited out: what was sent may have been carried out. It must
+        begin, the API's answer to it started, within the bound from its first message, or it fails as its connection
+        lost; once begun it has no bound. A call of a guest service's own operation (`waits`) has none at all: it
+        answers when the service is done. With WITHIN, it fails TimedOut when not begun within that many seconds."""
         await self._open()
         channel = await self._ready(_Waiting())
         call = channel.duplex(method.path, method.serialize, method.deserialize, self._metadata)
         await call.send(first)
         try:
-            started = await call.started(within)
+            begin = None if method.waits else ANSWERED_WITHIN
+            started = await call.started(begin if within is None else within)
         except io.RpcError as error:
             raise self.failed(error) from None
         if not started:
             call.cancel()
+            if within is None:
+                failure = self.unanswered(ANSWERED_WITHIN)
+                await self.found_again()
+                raise failure
             raise raised(TimedOut(), f"the cluster's {method.name.lower()} did not start within {within:g} s")
         return AsyncDuplex(self, call, convert)
 
@@ -355,8 +401,15 @@ class AsyncStream(Generic[Item]):
     """What a call answers as a stream: each item as it comes, until the API ends it. Leaving a `with` block over
     it, or closing it, ends the call."""
 
-    def __init__(self, wire: AsyncWire, streaming: io.Streaming[Answer], convert: Callable[[Answer], Item]) -> None:
+    def __init__(
+        self,
+        wire: AsyncWire,
+        streaming: io.Streaming[Answer],
+        convert: Callable[[Answer], Item],
+        within: float | None = None,
+    ) -> None:
         self._wire = wire
+        self._within = within
         self._streaming: io.Streaming[Message] = streaming  # type: ignore[assignment]
         self._convert: Callable[[Message], Item] = convert  # type: ignore[assignment]
         self._ended = False
@@ -368,7 +421,12 @@ class AsyncStream(Generic[Item]):
         if self._ended:
             raise StopAsyncIteration
         try:
-            item = await self._streaming.next()
+            item = await self._streaming.next(self._within)
+        except io.Unanswered:
+            self._ended = True
+            failure = self._wire.unanswered(self._within or ANSWERED_WITHIN)
+            await self._wire.found_again()
+            raise failure from None
         except io.RpcError as error:
             self._ended = True
             failure = self._wire.failed(error)

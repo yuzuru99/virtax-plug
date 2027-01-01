@@ -40,9 +40,10 @@ pub fn with_connections(
     if !state.0.starts_with(MARK) || state.0.len() < HEAD || kept(state).is_some() {
         return None;
     }
-    // Only a state of the version this build reads is added to: one of
+    // Only a state of a version this build reads is added to: one of
     // another version is left as the vmm made it.
-    if state.0[MARK.len()..HEAD] != virtax_vmm::saved::VERSION.to_le_bytes() {
+    let version = u32::from_le_bytes(state.0[MARK.len()..HEAD].try_into().ok()?);
+    if !virtax_vmm::saved::reads(version) {
         return None;
     }
     let at_unix_ms = at

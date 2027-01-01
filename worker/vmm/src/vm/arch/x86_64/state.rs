@@ -56,6 +56,10 @@ fn read<T: FromBytes>(bytes: &[u8], what: &str) -> anyhow::Result<T> {
 pub struct Host {
     msrs: Vec<u32>,
     cpuid: CpuId,
+    /// Whether this host's KVM gives and takes a processor's nested state
+    /// (KVM_CAP_NESTED_STATE): what it holds of a hypervisor its machine
+    /// runs itself.
+    nested: bool,
 }
 
 impl Host {
@@ -71,8 +75,62 @@ impl Host {
             usize::try_from(xsave).unwrap_or(0) <= size_of::<kvm_xsave>(),
             "the processor's XSAVE area of {xsave} bytes is larger than this vmm keeps"
         );
-        Ok(Self { msrs, cpuid })
+        let nested = kvm.check_extension_int(Cap::NestedState) > 0;
+        Ok(Self {
+            msrs,
+            cpuid,
+            nested,
+        })
     }
+
+    /// Whether a machine's processors are looked at for a hypervisor it
+    /// runs itself: where this host's KVM keeps nested state.
+    pub fn watches_hypervisors(&self) -> bool {
+        self.nested
+    }
+}
+
+/// Whether `vcpu`, out of KVM_RUN on its own thread, runs a hypervisor of
+/// its machine's own now: SVM on (EFER.SVME, which an SVM hypervisor turns on
+/// as it starts, and which is all it holds between its guest's runs), or a
+/// nested state [`holds_a_hypervisor`] says holds one (a state larger than
+/// kvm-ioctls keeps, E2BIG, does). Read while an access the processor left
+/// for is still to be completed at its next run, which changes nothing of
+/// it: KVM gives the state as it stands (on VMX syncing its vmcs12 from the
+/// processor's own VMCS, as every exit of its guest does).
+pub fn holds_a_hypervisor_now(vcpu: &VcpuFd) -> bool {
+    if vcpu
+        .get_sregs()
+        .is_ok_and(|sregs| sregs.efer & EFER_SVME != 0)
+    {
+        return true;
+    }
+    let mut buffer = kvm_ioctls::KvmNestedStateBuffer::empty();
+    match vcpu.nested_state(&mut buffer) {
+        Ok(_) => holds_a_hypervisor(kept(buffer.as_bytes())),
+        Err(error) => error.errno() == libc::E2BIG,
+    }
+}
+
+/// EFER.SVME: SVM is on.
+const EFER_SVME: u64 = 1 << 12;
+
+/// Whether the processor `saved` ran a hypervisor of its machine's own as it
+/// was saved: SVM on, or a nested state kept.
+pub fn ran_a_hypervisor(saved: &saved::Processor) -> bool {
+    !saved.nested.is_empty()
+        || read::<kvm_bindings::kvm_sregs>(&saved.sregs, "special registers")
+            .is_ok_and(|sregs| sregs.efer & EFER_SVME != 0)
+}
+
+/// The bytes of a kvm_nested_state that its header says are its own.
+fn kept(bytes: &[u8]) -> &[u8] {
+    let size = usize::try_from(u32::from_le_bytes(
+        bytes[4..8].try_into().expect("four bytes"),
+    ))
+    .unwrap_or(usize::MAX)
+    .min(bytes.len());
+    &bytes[..size]
 }
 
 /// The MSRs this host's KVM takes: those a machine's state carries can be set
@@ -100,6 +158,95 @@ pub fn msrs_carried() -> Vec<u32> {
             }
         })
         .clone()
+}
+
+/// Intel's VMX capability MSRs: BASIC to VMFUNC, and the tertiary and
+/// secondary exit controls of a newer processor.
+const VMX_CAPABILITIES: std::ops::RangeInclusive<u32> = 0x480..=0x493;
+
+/// The VMX capabilities this host's KVM gives a processor shown all it has,
+/// by value: what a hypervisor a machine runs itself here is given, and so
+/// what its processors' nested state is checked against wherever it is
+/// restored. Read once, on a processor of a machine of its own; none on a
+/// host that gives no VMX (AMD, or nested off), or when that read fails.
+pub fn vmx_capabilities() -> Vec<saved::Msr> {
+    static GIVEN: std::sync::OnceLock<Vec<saved::Msr>> = std::sync::OnceLock::new();
+    GIVEN
+        .get_or_init(|| match read_vmx_capabilities() {
+            Ok(given) => given,
+            Err(error) => {
+                tracing::warn!("the VMX capabilities this host gives are not known, and are not compared before a move: {error:#}");
+                Vec::new()
+            }
+        })
+        .clone()
+}
+
+fn read_vmx_capabilities() -> anyhow::Result<Vec<saved::Msr>> {
+    let kvm = Kvm::new()?;
+    let host = Host::new(&kvm)?;
+    let listed: Vec<u32> = host
+        .msrs
+        .iter()
+        .copied()
+        .filter(|index| VMX_CAPABILITIES.contains(index))
+        .collect();
+    if listed.is_empty() {
+        return Ok(Vec::new());
+    }
+    let vm = kvm.create_vm()?;
+    vm.create_irq_chip()?;
+    let vcpu = vm.create_vcpu(0)?;
+    vcpu.set_cpuid2(&host.cpuid)?;
+    Ok(read_msrs(&vcpu, &listed)?
+        .into_iter()
+        .map(|entry| saved::Msr {
+            index: entry.index,
+            data: entry.data,
+        })
+        .collect())
+}
+
+/// Whether this host's KVM takes `given`, the VMX capabilities a machine
+/// was given where it runs, for a processor of its own: they are set on a
+/// scratch processor shown all this host gives, as a restore here sets them
+/// with the machine's MSRs; KVM takes those that ask no more than it gives
+/// (arch/x86/kvm/vmx/nested.c, vmx_set_vmx_msr). Why not, in words, where it
+/// refuses one, or where this host gives no VMX.
+pub fn vmx_taken(given: &[saved::Msr]) -> Result<(), String> {
+    if given.is_empty() {
+        return Ok(());
+    }
+    let refused = |error: &dyn std::fmt::Display| {
+        format!("its VMX capabilities cannot be tried on this host's KVM: {error}")
+    };
+    let kvm = Kvm::new().map_err(|error| refused(&error))?;
+    let host = Host::new(&kvm).map_err(|error| refused(&error))?;
+    if host_format(&host.cpuid) != Some(FORMAT_VMX) {
+        return Err(String::from("this host gives its machines no VMX"));
+    }
+    let vm = kvm.create_vm().map_err(|error| refused(&error))?;
+    vm.create_irq_chip().map_err(|error| refused(&error))?;
+    let vcpu = vm.create_vcpu(0).map_err(|error| refused(&error))?;
+    vcpu.set_cpuid2(&host.cpuid)
+        .map_err(|error| refused(&error))?;
+    let entries: Vec<kvm_msr_entry> = given
+        .iter()
+        .map(|msr| kvm_msr_entry {
+            index: msr.index,
+            data: msr.data,
+            ..Default::default()
+        })
+        .collect();
+    let msrs = Msrs::from_entries(&entries).map_err(|error| refused(&format!("{error:?}")))?;
+    let written = vcpu.set_msrs(&msrs).map_err(|error| refused(&error))?;
+    match given.get(written) {
+        None => Ok(()),
+        Some(msr) => Err(format!(
+            "the VMX capabilities it was given ask more than this host's KVM gives (it refuses MSR {:#x} of them as {:#x}), so the machine's MSRs could not be set back here",
+            msr.index, msr.data
+        )),
+    }
 }
 
 fn read_carried() -> anyhow::Result<Vec<u32>> {
@@ -140,6 +287,17 @@ fn read_msrs(vcpu: &VcpuFd, indices: &[u32]) -> anyhow::Result<Vec<kvm_msr_entry
 }
 
 pub fn save_processor(vcpu: &VcpuFd, host: &Host) -> anyhow::Result<saved::Processor> {
+    save_processor_as(vcpu, host, crate::vm::InSmm::Refused).map(|(processor, _)| processor)
+}
+
+/// [`save_processor`], doing with a processor in system management mode
+/// that holds a hypervisor its machine runs itself as `in_smm` says; and
+/// whether it was taken without that hypervisor.
+pub fn save_processor_as(
+    vcpu: &VcpuFd,
+    host: &Host,
+    in_smm: crate::vm::InSmm,
+) -> anyhow::Result<(saved::Processor, bool)> {
     let mut last = std::time::Instant::now();
     let mut took = Vec::with_capacity(11);
     let mut step = |name: &'static str| {
@@ -169,30 +327,239 @@ pub fn save_processor(vcpu: &VcpuFd, host: &Host) -> anyhow::Result<saved::Proce
     let mut events = vcpu.get_vcpu_events()?;
     nmi_cut_short(&mut events);
     step("events");
+    let mut nested = nested_state(vcpu, host)?;
+    step("nested");
+    // KVM leaves a processor's nested state whenever SMM is set back
+    // otherwise than it is (arch/x86/kvm/x86.c,
+    // kvm_vcpu_ioctl_x86_set_vcpu_events), and takes a nested state that
+    // says SMM only from a processor already in it (vmx_set_nested_state,
+    // svm_set_nested_state): no order of the restore has both back whole, so
+    // such a processor is not saved whole. A save refuses it (the worker
+    // tries again, and says so), or, where asked, takes it without that
+    // hypervisor's state, as a vmm before kept every processor: the
+    // machine's own handler runs on, and finds VMX or SVM off at its RSM.
+    let mut without = false;
+    if !nested.is_empty() && events.smi.smm != 0 {
+        match in_smm {
+            crate::vm::InSmm::Refused => return Err(crate::vm::HeldInSmm.into()),
+            crate::vm::InSmm::LetGo => {
+                tracing::warn!(
+                    "a processor in system management mode is saved without the hypervisor its machine runs itself, as asked"
+                );
+                nested = Vec::new();
+                without = true;
+            }
+        }
+    }
     tracing::debug!(
         steps_us = took.join(" "),
         msrs = msrs.len(),
         "a processor's state is read"
     );
-    Ok(saved::Processor {
-        cpuid: cpuid.as_slice().iter().map(bytes).collect(),
-        mp_state: bytes(&mp_state),
-        regs: bytes(&regs),
-        sregs: bytes(&sregs),
-        xsave: bytes(&xsave),
-        xcrs: bytes(&xcrs),
-        debug_regs: bytes(&debug_regs),
-        lapic: bytes(&lapic),
-        msrs: msrs
+    Ok((
+        saved::Processor {
+            cpuid: cpuid.as_slice().iter().map(bytes).collect(),
+            mp_state: bytes(&mp_state),
+            regs: bytes(&regs),
+            sregs: bytes(&sregs),
+            xsave: bytes(&xsave),
+            xcrs: bytes(&xcrs),
+            debug_regs: bytes(&debug_regs),
+            lapic: bytes(&lapic),
+            msrs: msrs
+                .iter()
+                .map(|entry| saved::Msr {
+                    index: entry.index,
+                    data: entry.data,
+                })
+                .collect(),
+            events: bytes(&events),
+            tsc_khz,
+            registers: Vec::new(),
+            nested,
+        },
+        without,
+    ))
+}
+
+/// What the processor holds of a hypervisor its machine runs itself, as
+/// KVM_GET_NESTED_STATE gives it: nothing where it holds none (VMX off, or
+/// SVM with no guest of its own running: SVM's being on is EFER.SVME, in the
+/// special registers, and its host save area an MSR), or where the host's
+/// KVM keeps no such state. A processor in VMX operation with no VMCS of its
+/// own loaded is given the header alone, which holds where its VMXON region
+/// is: that header is kept. The buffer is the largest kvm-ioctls keeps (a
+/// header and two pages: VMX's vmcs12 and its shadow); where KVM's state is
+/// larger, KVM refuses the read with E2BIG and the save fails here, closed:
+/// no state is written that leaves part of the processor out.
+fn nested_state(vcpu: &VcpuFd, host: &Host) -> anyhow::Result<Vec<u8>> {
+    if !host.nested {
+        return Ok(Vec::new());
+    }
+    let mut buffer = kvm_ioctls::KvmNestedStateBuffer::empty();
+    vcpu.nested_state(&mut buffer)
+        .context("cannot read what the processor holds of the machine's own hypervisor")?;
+    let state = kept(buffer.as_bytes());
+    Ok(match holds_a_hypervisor(state) {
+        true => state.to_vec(),
+        false => Vec::new(),
+    })
+}
+
+/// Whether `state`, a kvm_nested_state as KVM gives it, holds anything of a
+/// hypervisor. On VMX: a VMXON region (all ones where VMX is off), or its own
+/// guest running, a VMLAUNCH on its way or an enlightened VMCS. On SVM: its
+/// own guest running or a VMRUN on its way, or its global interrupt flag
+/// clear (caught between its CLGI and its STGI); a processor with SVM on and
+/// none of these holds nothing here (EFER.SVME and its host save area are in
+/// its special registers and its MSRs).
+fn holds_a_hypervisor(state: &[u8]) -> bool {
+    /// kvm_nested_state: flags (u16), format (u16), size (u32), then the
+    /// header, whose first field on VMX is vmxon_pa (u64).
+    const GUEST_MODE: u16 = 0x1;
+    const RUN_PENDING: u16 = 0x2;
+    const EVMCS: u16 = 0x4;
+    const GIF_SET: u16 = 0x100;
+    let word = |at: usize| {
+        state
+            .get(at..at + 2)
+            .map(|bytes| u16::from_le_bytes([bytes[0], bytes[1]]))
+    };
+    let (Some(flags), Some(format)) = (word(0), word(2)) else {
+        return false;
+    };
+    let vmxon = state
+        .get(8..16)
+        .map(|bytes| u64::from_le_bytes(bytes.try_into().expect("eight bytes")));
+    match format {
+        FORMAT_VMX => {
+            flags & (GUEST_MODE | RUN_PENDING | EVMCS) != 0
+                || vmxon.is_some_and(|at| at != u64::MAX)
+        }
+        FORMAT_SVM => flags & (GUEST_MODE | RUN_PENDING) != 0 || flags & GIF_SET == 0,
+        _ => true,
+    }
+}
+
+/// Gives the processor back what it held of a hypervisor its machine runs
+/// itself. The kernel's api.rst gives the struct, its flags and formats, and
+/// no order ("TBD"); the order here is what KVM_SET_NESTED_STATE checks
+/// against, in Linux 6.17:
+/// - VMX (arch/x86/kvm/vmx/nested.c, vmx_set_nested_state): a VMXON region
+///   is taken only where CPUID shows VMX, so the CPUID first; vmcs12's
+///   controls are checked against the VMX capability MSRs
+///   (nested_vmx_check_controls, then the host and guest state checks), and
+///   KVM refuses a change to those once in VMX operation (vmx_set_vmx_msr,
+///   EBUSY), so the MSRs before; SMM flags are taken only from a processor
+///   already in SMM, and none with its guest running or its VMLAUNCH on the
+///   way;
+/// - SVM (arch/x86/kvm/svm/nested.c, svm_set_nested_state): any flag but
+///   GIF_SET needs EFER.SVME, guest mode is refused in SMM, and L2's
+///   registers and CR3 are taken from those already set, so the special
+///   registers before;
+/// - a CR4.VMXE is a reserved bit unless CPUID shows VMX (arch/x86/kvm/x86.c,
+///   kvm_is_valid_cr4), and in VMX operation CR4 is held to VMX's fixed bits
+///   (arch/x86/kvm/vmx/vmx.c, vmx_is_valid_cr4): the special registers
+///   before again;
+/// - the pending events after, as QEMU puts them last
+///   (target/i386/kvm/kvm.c, kvm_arch_put_registers): where the processor
+///   was caught inside its own guest they are that guest's. A change of SMM
+///   in them would leave the nested state (x86.c,
+///   kvm_vcpu_ioctl_x86_set_vcpu_events): a processor in SMM that holds a
+///   hypervisor is never saved (see `save_processor`).
+///
+/// A state not of this host's kind (VMX on SVM, or SVM on VMX), or whose
+/// header says another length than was kept, is refused here, in words,
+/// before KVM is asked.
+fn set_nested_state(vcpu: &VcpuFd, saved: &saved::Processor, host: &Host) -> anyhow::Result<()> {
+    if saved.nested.is_empty() {
+        return Ok(());
+    }
+    if !host.nested {
+        return Err(crate::vm::NotTaken(String::from(
+            "what its processors hold of the hypervisor it runs itself (this host's KVM keeps no nested state)",
+        ))
+        .into());
+    }
+    if let Some(why) = not_of(&saved.nested, host_format(&host.cpuid)) {
+        return Err(crate::vm::NotTaken(format!(
+            "what its processors hold of the hypervisor it runs itself ({why})"
+        ))
+        .into());
+    }
+    let mut buffer = kvm_ioctls::KvmNestedStateBuffer::empty();
+    let room = buffer.as_mut_bytes();
+    if saved.nested.len() > room.len() {
+        return Err(crate::vm::NotTaken(format!(
+            "what its processors hold of the hypervisor it runs itself ({} bytes, where this vmm keeps {})",
+            saved.nested.len(),
+            room.len()
+        ))
+        .into());
+    }
+    room[..saved.nested.len()].copy_from_slice(&saved.nested);
+    vcpu.set_nested_state(&buffer).map_err(|error| {
+        anyhow::Error::from(crate::vm::NotTaken(format!(
+            "what its processors hold of the hypervisor it runs itself ({error})"
+        )))
+    })
+}
+
+/// The kvm_nested_state header's size: flags (u16), format (u16), size
+/// (u32), then 120 bytes of the format's own (a union padded to 120).
+const NESTED_HEADER: usize = 8 + 120;
+const FORMAT_VMX: u16 = 0;
+const FORMAT_SVM: u16 = 1;
+
+/// The format of the nested state this host's KVM gives and takes: VMX's
+/// where it supports VMX (CPUID leaf 1, ECX bit 5), SVM's where it supports
+/// SVM (leaf 0x80000001, ECX bit 2), none where neither.
+fn host_format(supported: &CpuId) -> Option<u16> {
+    let bit = |function: u32, ecx: u32| {
+        supported
+            .as_slice()
             .iter()
-            .map(|entry| saved::Msr {
-                index: entry.index,
-                data: entry.data,
-            })
-            .collect(),
-        events: bytes(&events),
-        tsc_khz,
-        registers: Vec::new(),
+            .any(|entry| entry.function == function && entry.ecx & ecx != 0)
+    };
+    if bit(1, 1 << 5) {
+        Some(FORMAT_VMX)
+    } else if bit(0x8000_0001, 1 << 2) {
+        Some(FORMAT_SVM)
+    } else {
+        None
+    }
+}
+
+/// Why the saved nested `state` cannot be given to a host whose KVM keeps
+/// nested state of `format`: it is of another, or its header does not hold
+/// the length that was kept. None where it can be asked.
+fn not_of(state: &[u8], format: Option<u16>) -> Option<String> {
+    let name = |format: Option<u16>| match format {
+        Some(FORMAT_VMX) => String::from("Intel's VMX"),
+        Some(FORMAT_SVM) => String::from("AMD's SVM"),
+        Some(other) => format!("format {other}"),
+        None => String::from("neither VMX nor SVM"),
+    };
+    if state.len() < NESTED_HEADER {
+        return Some(format!(
+            "{} bytes were kept, less than the {NESTED_HEADER} of its header",
+            state.len()
+        ));
+    }
+    let saved = u16::from_le_bytes([state[2], state[3]]);
+    if Some(saved) != format {
+        return Some(format!(
+            "it was saved by {}, and this host gives {}",
+            name(Some(saved)),
+            name(format)
+        ));
+    }
+    let size = u32::from_le_bytes(state[4..8].try_into().expect("four bytes"));
+    (usize::try_from(size).ok() != Some(state.len())).then(|| {
+        format!(
+            "its header says {size} bytes, and {} were kept",
+            state.len()
+        )
     })
 }
 
@@ -375,6 +742,7 @@ pub fn restore_processor(
             return Err(crate::vm::NotTaken(format!("MSR {:#x}", refused.index)).into());
         }
     }
+    set_nested_state(vcpu, saved, host)?;
     let mut events: kvm_vcpu_events = read(&saved.events, "pending events")?;
     nmi_cut_short(&mut events);
     vcpu.set_vcpu_events(&events)
@@ -954,6 +1322,525 @@ mod tests {
         drop(saving);
         // SAFETY: the mapping made above, no VM using it any more.
         unsafe { libc::munmap(memory, SIZE) };
+    }
+
+    /// A nested state holds a hypervisor where any of its flags is set, or,
+    /// on VMX, where its VMXON region is not all ones; else nothing, and
+    /// nothing is carried.
+    #[test]
+    fn a_nested_state_holds_a_hypervisor_where_vmx_is_on_or_its_guest_runs() {
+        let header = |flags: u16, format: u16, vmxon: u64| {
+            let mut state = vec![0u8; 128];
+            state[0..2].copy_from_slice(&flags.to_le_bytes());
+            state[2..4].copy_from_slice(&format.to_le_bytes());
+            state[4..8].copy_from_slice(&128u32.to_le_bytes());
+            state[8..16].copy_from_slice(&vmxon.to_le_bytes());
+            state
+        };
+        assert!(!holds_a_hypervisor(&header(0, 0, u64::MAX)), "VMX off");
+        assert!(
+            holds_a_hypervisor(&header(0, 0, 0x3000)),
+            "VMX on, no VMCS of its own"
+        );
+        assert!(
+            holds_a_hypervisor(&header(1, 0, 0x3000)),
+            "inside its own guest, VMX"
+        );
+        assert!(
+            !holds_a_hypervisor(&header(0x100, 1, 0)),
+            "SVM, no guest of its own running"
+        );
+        assert!(
+            holds_a_hypervisor(&header(0x101, 1, 0)),
+            "inside its own guest, SVM"
+        );
+        assert!(
+            holds_a_hypervisor(&header(0, 1, 0)),
+            "SVM, caught between CLGI and STGI"
+        );
+        assert!(!holds_a_hypervisor(&[]), "nothing given");
+    }
+
+    /// On KVM, AMD: a processor with SVM on (EFER.SVME) and its host save
+    /// area set (VM_HSAVE_PA), and no guest of its own running, is saved and
+    /// restored with both: SVM's being on is in its special registers and its
+    /// MSRs, and nothing nested is carried (the state stays of version 1).
+    #[test]
+    #[ignore = "needs /dev/kvm"]
+    fn on_kvm_a_processor_with_svm_on_is_restored_with_it() {
+        const VM_HSAVE_PA: u32 = 0xc001_0117;
+        let kvm = Kvm::new().expect("KVM");
+        let host = Host::new(&kvm).expect("the host");
+        let cpuid = cpu::cpuid(&kvm, 0, 1).expect("this host's CPUID");
+        let svm = cpuid
+            .as_slice()
+            .iter()
+            .any(|entry| entry.function == 0x8000_0001 && entry.ecx & (1 << 2) != 0);
+        if !svm {
+            println!("virtax-try: this host's KVM gives no SVM: nothing to try here");
+            return;
+        }
+        let made = || {
+            let vm = kvm.create_vm().expect("a VM");
+            super::super::create(&vm, crate::fitting::InterruptController::GicV3, 1)
+                .expect("its interrupt controllers");
+            vm
+        };
+        let saving = made();
+        let first = saving.create_vcpu(0).expect("processor 0");
+        first.set_cpuid2(&cpuid).expect("KVM takes it");
+        let mut sregs = first.get_sregs().expect("its special registers");
+        sregs.efer |= EFER_SVME;
+        first.set_sregs(&sregs).expect("KVM takes SVM on");
+        let hsave = Msrs::from_entries(&[kvm_msr_entry {
+            index: VM_HSAVE_PA,
+            data: 0x7000,
+            ..Default::default()
+        }])
+        .expect("one MSR");
+        assert_eq!(first.set_msrs(&hsave).expect("KVM takes it"), 1);
+        let saved = save_processor(&first, &host).expect("processor 0 is saved");
+        assert!(
+            saved.nested.is_empty(),
+            "no guest of its own runs: nothing nested"
+        );
+
+        let restoring = made();
+        let zero = restoring.create_vcpu(0).expect("processor 0");
+        restore_processor(&zero, &saved, &host).expect("restored");
+        let sregs = zero.get_sregs().expect("its special registers");
+        assert_ne!(sregs.efer & EFER_SVME, 0, "SVM is on");
+        let mut read = Msrs::from_entries(&[kvm_msr_entry {
+            index: VM_HSAVE_PA,
+            ..Default::default()
+        }])
+        .expect("one MSR");
+        zero.get_msrs(&mut read).expect("read");
+        assert_eq!(read.as_slice()[0].data, 0x7000, "its host save area");
+    }
+
+    /// On KVM: a saved nested state larger than this vmm keeps, its header
+    /// of this host's kind and its length, is refused as a register the host
+    /// does not take (NotTaken), in words, as every refusal of a state is,
+    /// and not as a fault.
+    #[test]
+    #[ignore = "needs /dev/kvm"]
+    fn on_kvm_a_nested_state_larger_than_this_vmm_keeps_is_not_taken() {
+        let kvm = Kvm::new().expect("KVM");
+        let host = Host::new(&kvm).expect("the host");
+        let Some(format) = host_format(&host.cpuid).filter(|_| host.nested) else {
+            println!("virtax-try: this host's KVM gives neither VMX nor SVM: nothing to try here");
+            return;
+        };
+        let vm = kvm.create_vm().expect("a VM");
+        super::super::create(&vm, crate::fitting::InterruptController::GicV3, 1)
+            .expect("its interrupt controllers");
+        let vcpu = vm.create_vcpu(0).expect("processor 0");
+        let room = kvm_ioctls::KvmNestedStateBuffer::empty().as_bytes().len();
+        let mut nested = vec![0u8; room + 4096];
+        nested[2..4].copy_from_slice(&format.to_le_bytes());
+        let size = u32::try_from(nested.len()).expect("small");
+        nested[4..8].copy_from_slice(&size.to_le_bytes());
+        let saved = saved::Processor {
+            nested,
+            ..Default::default()
+        };
+        let refused = set_nested_state(&vcpu, &saved, &host).expect_err("refused");
+        assert!(
+            refused.downcast_ref::<crate::vm::NotTaken>().is_some(),
+            "refused as not taken: {refused:#}"
+        );
+        assert!(
+            format!("{refused:#}").contains("where this vmm keeps"),
+            "{refused:#}"
+        );
+    }
+
+    /// A processor saved with SVM on ran a hypervisor of its machine's own,
+    /// though it held nothing nested (an SVM hypervisor between its guest's
+    /// runs); one saved with a nested state did; one with neither did not.
+    #[test]
+    fn a_processor_saved_with_svm_on_or_a_nested_state_ran_a_hypervisor() {
+        let with = |efer: u64, nested: Vec<u8>| saved::Processor {
+            sregs: bytes(&kvm_bindings::kvm_sregs {
+                efer,
+                ..Default::default()
+            }),
+            nested,
+            ..Default::default()
+        };
+        assert!(ran_a_hypervisor(&with(EFER_SVME | 0x500, Vec::new())));
+        assert!(ran_a_hypervisor(&with(0x500, vec![1])));
+        assert!(!ran_a_hypervisor(&with(0x500, Vec::new())));
+    }
+
+    /// A saved nested state of the other vendor's, or whose header says
+    /// another length than was kept, is refused in words before KVM sees it.
+    #[test]
+    fn a_nested_state_of_another_kind_or_length_is_refused_in_words() {
+        let state = |format: u16, size: u32, len: usize| {
+            let mut bytes = vec![0u8; len];
+            bytes[2..4].copy_from_slice(&format.to_le_bytes());
+            bytes[4..8].copy_from_slice(&size.to_le_bytes());
+            bytes
+        };
+        assert_eq!(not_of(&state(FORMAT_VMX, 128, 128), Some(FORMAT_VMX)), None);
+        assert_eq!(
+            not_of(&state(FORMAT_SVM, 4224, 4224), Some(FORMAT_SVM)),
+            None
+        );
+        let refused = |bytes: &[u8], format| not_of(bytes, format).expect("refused");
+        assert_eq!(
+            refused(&state(FORMAT_VMX, 128, 128), Some(FORMAT_SVM)),
+            "it was saved by Intel's VMX, and this host gives AMD's SVM"
+        );
+        assert_eq!(
+            refused(&state(FORMAT_SVM, 4224, 4224), None),
+            "it was saved by AMD's SVM, and this host gives neither VMX nor SVM"
+        );
+        assert_eq!(
+            refused(&state(FORMAT_SVM, 4224, 128), Some(FORMAT_SVM)),
+            "its header says 4224 bytes, and 128 were kept"
+        );
+        assert_eq!(
+            refused(&[0; 8], Some(FORMAT_VMX)),
+            "8 bytes were kept, less than the 128 of its header"
+        );
+    }
+
+    /// On KVM, on AMD: a processor in system management mode that holds
+    /// something of a hypervisor of its own (here its global interrupt flag
+    /// clear, with SVM on) is not saved, in the operator's words: KVM could
+    /// not be given both back. Asked without that hypervisor, it is saved
+    /// in system management mode with nothing of it.
+    #[test]
+    #[ignore = "needs /dev/kvm"]
+    fn on_kvm_a_processor_in_smm_holding_a_hypervisor_is_not_saved() {
+        let kvm = Kvm::new().expect("KVM");
+        let host = Host::new(&kvm).expect("the host");
+        if host_format(&host.cpuid) != Some(FORMAT_SVM) || !host.nested {
+            println!("virtax-try: this host's KVM gives no SVM: nothing to try here");
+            return;
+        }
+        let vm = kvm.create_vm().expect("a VM");
+        super::super::create(&vm, crate::fitting::InterruptController::GicV3, 1)
+            .expect("its interrupt controllers");
+        let vcpu = vm.create_vcpu(0).expect("processor 0");
+        vcpu.set_cpuid2(&host.cpuid).expect("KVM takes it");
+        let mut sregs = vcpu.get_sregs().expect("its special registers");
+        sregs.efer |= EFER_SVME;
+        vcpu.set_sregs(&sregs).expect("KVM takes SVM on");
+        let mut events = vcpu.get_vcpu_events().expect("its events");
+        events.flags |= kvm_bindings::KVM_VCPUEVENT_VALID_SMM;
+        events.smi.smm = 1;
+        vcpu.set_vcpu_events(&events).expect("in SMM");
+        let mut buffer = kvm_ioctls::KvmNestedStateBuffer::empty();
+        let header = buffer.as_mut_bytes();
+        header[..8].fill(0);
+        header[2..4].copy_from_slice(&FORMAT_SVM.to_le_bytes());
+        header[4..8].copy_from_slice(&u32::try_from(NESTED_HEADER).expect("small").to_le_bytes());
+        vcpu.set_nested_state(&buffer)
+            .expect("its global interrupt flag clear");
+        let refused = save_processor(&vcpu, &host).expect_err("not saved");
+        assert!(
+            refused.downcast_ref::<crate::vm::HeldInSmm>().is_some(),
+            "{refused:#}"
+        );
+        assert!(
+            format!("{refused:#}").contains("stop it, which boots it from its disks"),
+            "the operator's words: {refused:#}"
+        );
+        let (without, left_out) = save_processor_as(&vcpu, &host, crate::vm::InSmm::LetGo)
+            .expect("saved without its hypervisor, as asked");
+        assert!(left_out, "it says it was taken without it");
+        assert!(
+            without.nested.is_empty(),
+            "nothing of the hypervisor is kept"
+        );
+        let events: kvm_vcpu_events = read(&without.events, "pending events").expect("its events");
+        assert_eq!(events.smi.smm, 1, "it stays in system management mode");
+    }
+
+    /// On KVM: the VMX capabilities this host gives are taken by it, and
+    /// one that asks a control this host does not give is refused, named. A
+    /// host that gives no VMX (AMD) refuses any.
+    #[test]
+    #[ignore = "needs /dev/kvm"]
+    fn on_kvm_vmx_capabilities_are_taken_where_they_ask_no_more_than_kvm_gives() {
+        const TRUE_PINBASED: u32 = 0x48d;
+        let given = vmx_capabilities();
+        if given.is_empty() {
+            let one = [saved::Msr {
+                index: TRUE_PINBASED,
+                data: 0,
+            }];
+            assert_eq!(
+                vmx_taken(&one),
+                Err(String::from("this host gives its machines no VMX"))
+            );
+            println!("virtax-try: this host's KVM gives no VMX: only its refusal is tried");
+            return;
+        }
+        assert_eq!(vmx_taken(&given), Ok(()), "its own are taken");
+        let more: Vec<saved::Msr> = given
+            .iter()
+            .map(|msr| match msr.index {
+                TRUE_PINBASED => saved::Msr {
+                    index: msr.index,
+                    data: msr.data | (1 << 63),
+                },
+                _ => *msr,
+            })
+            .collect();
+        let refused = vmx_taken(&more).expect_err("a control it does not give is refused");
+        assert!(refused.contains("0x48d"), "{refused}");
+    }
+
+    /// The flags and the first header field (vmxon_pa on VMX, the VMCB's
+    /// address on SVM) of the nested state KVM holds for `vcpu` now.
+    fn nested_now(vcpu: &VcpuFd) -> (u16, u64) {
+        let mut buffer = kvm_ioctls::KvmNestedStateBuffer::empty();
+        vcpu.nested_state(&mut buffer).expect("its nested state");
+        let bytes = buffer.as_bytes();
+        (
+            u16::from_le_bytes([bytes[0], bytes[1]]),
+            u64::from_le_bytes(bytes[8..16].try_into().expect("eight bytes")),
+        )
+    }
+
+    /// The memory of a machine of 2 MiB that runs a hypervisor of its own,
+    /// its page tables for long mode written.
+    fn nesting() -> vm_memory::GuestMemoryMmap {
+        let memory = vm_memory::GuestMemoryMmap::<()>::from_ranges(&[(
+            vm_memory::GuestAddress(0),
+            0x20_0000,
+        )])
+        .expect("memory");
+        cpu::long_mode(&memory).expect("its page tables");
+        memory
+    }
+
+    fn nesting_vm(kvm: &Kvm, memory: &vm_memory::GuestMemoryMmap) -> VmFd {
+        let vm = kvm.create_vm().expect("a VM");
+        super::super::create(&vm, crate::fitting::InterruptController::GicV3, 1)
+            .expect("its interrupt controllers");
+        crate::vm::memory::register(&vm, memory).expect("its slots");
+        vm
+    }
+
+    /// On KVM, on AMD: a processor caught inside its own guest (L1 ran
+    /// VMRUN, and its L2 came out to this vmm on an `out` L1 does not
+    /// intercept) is saved with its nested state, in guest mode, and is
+    /// restored so: the CPUID its L2 runs next is L1's to see, and L1 runs on
+    /// from its VMRUN. Restored without it, the processor would run L2's code
+    /// as if it were L1's.
+    #[test]
+    #[ignore = "needs /dev/kvm"]
+    fn on_kvm_a_processor_caught_inside_its_own_guest_is_restored_inside_it() {
+        use vm_memory::{Bytes, GuestAddress};
+        const VM_HSAVE_PA: u32 = 0xc001_0117;
+        const L1: u64 = 0x1_0000;
+        const VMCB: u64 = 0x2_0000;
+        const HSAVE: u64 = 0x3_0000;
+        const L2: u64 = 0x4_0000;
+        const GUEST_MODE: u16 = 0x1;
+        let kvm = Kvm::new().expect("KVM");
+        let host = Host::new(&kvm).expect("the host");
+        let cpuid = cpu::cpuid(&kvm, 0, 1).expect("this host's CPUID");
+        let svm = cpuid
+            .as_slice()
+            .iter()
+            .any(|entry| entry.function == 0x8000_0001 && entry.ecx & (1 << 2) != 0);
+        if !svm || !host.nested {
+            println!("virtax-try: this host's KVM gives no SVM: nothing to try here");
+            return;
+        }
+        let memory = nesting();
+        let at = |offset: u64| GuestAddress(VMCB + offset);
+        // L1: mov eax, VMCB; vmrun; out 0x81, al; jmp $.
+        memory
+            .write_slice(
+                &[
+                    0xb8, 0x00, 0x00, 0x02, 0x00, 0x0f, 0x01, 0xd8, 0xe6, 0x81, 0xeb, 0xfe,
+                ],
+                GuestAddress(L1),
+            )
+            .expect("L1's code");
+        // L2: out 0x80, al; cpuid; out 0x82, al; jmp $.
+        memory
+            .write_slice(
+                &[0xe6, 0x80, 0x0f, 0xa2, 0xe6, 0x82, 0xeb, 0xfe],
+                GuestAddress(L2),
+            )
+            .expect("L2's code");
+        // Its control area: CPUID and VMRUN intercepted, ASID 1.
+        memory.write_obj(1u32 << 18, at(0x0c)).expect("intercepts");
+        memory.write_obj(1u32, at(0x10)).expect("intercepts");
+        memory.write_obj(1u32, at(0x58)).expect("its ASID");
+        // Its save area: L2 in long mode on L1's own page tables.
+        let segment = |offset: u64, selector: u16, attributes: u16, limit: u32| {
+            memory.write_obj(selector, at(offset)).expect("selector");
+            memory
+                .write_obj(attributes, at(offset + 2))
+                .expect("attributes");
+            memory.write_obj(limit, at(offset + 4)).expect("limit");
+            memory.write_obj(0u64, at(offset + 8)).expect("base");
+        };
+        for data in [0x400, 0x420, 0x430, 0x440, 0x450] {
+            segment(data, 0x10, 0xc93, 0xffff_ffff);
+        }
+        segment(0x410, 0x08, 0xa9b, 0xffff_ffff);
+        segment(0x490, 0x18, 0x08b, 0x67);
+        memory.write_obj(31u32, at(0x464)).expect("its GDT's limit");
+        memory
+            .write_obj(super::super::layout::GDT, at(0x468))
+            .expect("its GDT");
+        memory
+            .write_obj(super::super::layout::IDT, at(0x488))
+            .expect("its IDT");
+        memory.write_obj(0x1500u64, at(0x4d0)).expect("EFER");
+        memory.write_obj(0x20u64, at(0x548)).expect("CR4");
+        memory
+            .write_obj(super::super::layout::PML4, at(0x550))
+            .expect("CR3");
+        memory.write_obj(0x8000_0031u64, at(0x558)).expect("CR0");
+        memory.write_obj(0x400u64, at(0x560)).expect("DR7");
+        memory.write_obj(0xffff_0ff0u64, at(0x568)).expect("DR6");
+        memory.write_obj(2u64, at(0x570)).expect("RFLAGS");
+        memory.write_obj(L2, at(0x578)).expect("RIP");
+        memory.write_obj(L2 + 0x8000, at(0x5d8)).expect("RSP");
+        memory
+            .write_obj(0x0007_0406_0007_0406u64, at(0x668))
+            .expect("PAT");
+
+        let saving = nesting_vm(&kvm, &memory);
+        let mut first = saving.create_vcpu(0).expect("processor 0");
+        first.set_cpuid2(&cpuid).expect("KVM takes it");
+        cpu::msrs(&first).expect("its MSRs");
+        cpu::registers(&first, L1).expect("long mode");
+        let mut sregs = first.get_sregs().expect("its special registers");
+        sregs.efer |= EFER_SVME;
+        first.set_sregs(&sregs).expect("KVM takes SVM on");
+        let hsave = Msrs::from_entries(&[kvm_msr_entry {
+            index: VM_HSAVE_PA,
+            data: HSAVE,
+            ..Default::default()
+        }])
+        .expect("one MSR");
+        assert_eq!(first.set_msrs(&hsave).expect("KVM takes it"), 1);
+        match first.run().expect("the processor runs") {
+            kvm_ioctls::VcpuExit::IoOut(0x80, _) => {}
+            other => panic!("L2 did not come to its out: {other:?}"),
+        }
+        // The out is done as the vmm does before it saves: one entry that
+        // runs nothing.
+        first.set_kvm_immediate_exit(1);
+        let _ = first.run();
+        first.set_kvm_immediate_exit(0);
+        assert_eq!(
+            nested_now(&first).0 & GUEST_MODE,
+            GUEST_MODE,
+            "caught in L2"
+        );
+        let saved = save_processor(&first, &host).expect("processor 0 is saved");
+        assert!(!saved.nested.is_empty(), "its nested state is kept");
+
+        let restoring = nesting_vm(&kvm, &memory);
+        let mut zero = restoring.create_vcpu(0).expect("processor 0");
+        restore_processor(&zero, &saved, &host).expect("restored");
+        assert_eq!(
+            nested_now(&zero),
+            (nested_now(&first).0, VMCB),
+            "inside L2 again, under the same VMCB"
+        );
+        match zero.run().expect("the processor runs") {
+            kvm_ioctls::VcpuExit::IoOut(0x81, _) => {}
+            other => panic!("L1 did not see its L2's CPUID: {other:?}"),
+        }
+    }
+
+    /// On KVM, on Intel: a processor that ran VMXON is saved with its VMXON
+    /// region and restored with it: after the restore it is still in VMX
+    /// operation there. Restored without it, its VMX would be off.
+    #[test]
+    #[ignore = "needs /dev/kvm"]
+    fn on_kvm_a_processor_after_vmxon_is_restored_in_vmx_operation() {
+        use vm_memory::{Bytes, GuestAddress};
+        const FEATURE_CONTROL: u32 = 0x3a;
+        const VMX_BASIC: u32 = 0x480;
+        const L1: u64 = 0x1_0000;
+        const VMXON: u64 = 0x2_0000;
+        const POINTER: u64 = 0x2_1000;
+        let kvm = Kvm::new().expect("KVM");
+        let host = Host::new(&kvm).expect("the host");
+        let cpuid = cpu::cpuid(&kvm, 0, 1).expect("this host's CPUID");
+        let vmx = cpuid
+            .as_slice()
+            .iter()
+            .any(|entry| entry.function == 1 && entry.ecx & (1 << 5) != 0);
+        if !vmx || !host.nested {
+            println!("virtax-try: this host's KVM gives no VMX: nothing to try here");
+            return;
+        }
+        let memory = nesting();
+        // mov eax, POINTER; vmxon [rax]; out 0x80, al; jmp $.
+        memory
+            .write_slice(
+                &[
+                    0xb8, 0x00, 0x10, 0x02, 0x00, 0xf3, 0x0f, 0xc7, 0x30, 0xe6, 0x80, 0xeb, 0xfe,
+                ],
+                GuestAddress(L1),
+            )
+            .expect("L1's code");
+        memory
+            .write_obj(VMXON, GuestAddress(POINTER))
+            .expect("the region's address");
+
+        let saving = nesting_vm(&kvm, &memory);
+        let mut first = saving.create_vcpu(0).expect("processor 0");
+        first.set_cpuid2(&cpuid).expect("KVM takes it");
+        cpu::msrs(&first).expect("its MSRs");
+        let control = Msrs::from_entries(&[kvm_msr_entry {
+            index: FEATURE_CONTROL,
+            data: 0x5,
+            ..Default::default()
+        }])
+        .expect("one MSR");
+        assert_eq!(first.set_msrs(&control).expect("KVM takes it"), 1);
+        let mut basic = Msrs::from_entries(&[kvm_msr_entry {
+            index: VMX_BASIC,
+            ..Default::default()
+        }])
+        .expect("one MSR");
+        first.get_msrs(&mut basic).expect("read");
+        let revision = (basic.as_slice()[0].data & 0x7fff_ffff) as u32;
+        memory
+            .write_obj(revision, GuestAddress(VMXON))
+            .expect("the region's revision");
+        cpu::registers(&first, L1).expect("long mode");
+        let mut sregs = first.get_sregs().expect("its special registers");
+        sregs.cr0 = 0x8000_0031;
+        sregs.cr4 |= 1 << 13;
+        first.set_sregs(&sregs).expect("KVM takes VMX on");
+        match first.run().expect("the processor runs") {
+            kvm_ioctls::VcpuExit::IoOut(0x80, _) => {}
+            other => panic!("L1 did not come past its VMXON: {other:?}"),
+        }
+        first.set_kvm_immediate_exit(1);
+        let _ = first.run();
+        first.set_kvm_immediate_exit(0);
+        assert_eq!(nested_now(&first).1, VMXON, "in VMX operation");
+        let saved = save_processor(&first, &host).expect("processor 0 is saved");
+        assert!(!saved.nested.is_empty(), "its VMXON region is kept");
+
+        let restoring = nesting_vm(&kvm, &memory);
+        let zero = restoring.create_vcpu(0).expect("processor 0");
+        restore_processor(&zero, &saved, &host).expect("restored");
+        assert_eq!(
+            nested_now(&zero).1,
+            VMXON,
+            "still in VMX operation, on the same region"
+        );
     }
 
     /// On KVM: the clock KVM gives a machine and its processors' TSCs, read

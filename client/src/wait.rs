@@ -91,6 +91,8 @@ impl Drop for Held<'_> {
 #[derive(Debug)]
 pub struct Words {
     pub unanswered: String,
+    /// Who did not answer a call within its bound: the control node, or the API at its name.
+    pub silent: String,
     pub broken: String,
     pub untrusted: String,
     pub misnamed: String,

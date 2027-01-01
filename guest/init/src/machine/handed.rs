@@ -429,6 +429,7 @@ fn a_guest_service_never_ends() {
                 config: "null".into(),
                 pid: Some(service),
                 ended: None,
+                ..handoff::Service::default()
             }],
             ..Handoff::default()
         });

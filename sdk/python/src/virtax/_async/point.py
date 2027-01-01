@@ -4,7 +4,9 @@ from __future__ import annotations
 
 import builtins
 from collections.abc import Mapping, Sequence
+from datetime import timedelta
 
+from virtax._bound import Bound
 from virtax._common import describe, matching, ref, refs
 from virtax._ids import MachineId, NodeName, PointId
 from virtax._proto.virtax.control import point_pb2
@@ -18,13 +20,22 @@ _POINT = "virtax.control.point.Point"
 GET = Method(_POINT, "Get", point_pb2.GetRequest, model_pb2.Point)
 LIST = Method(_POINT, "List", point_pb2.ListRequest, point_pb2.ListAnswer)
 UPDATE = Method(_POINT, "Update", point_pb2.UpdateRequest, model_pb2.Point)
-READY = Method(_POINT, "Ready", point_pb2.ReadyRequest, model_pb2.Point)
+READY = Method(_POINT, "Ready", point_pb2.ReadyRequest, model_pb2.Point, waits=True)
 REMOVE = Method(_POINT, "Remove", point_pb2.RemoveRequest, point_pb2.RemoveAnswer)
 PIN = Method(_POINT, "Pin", point_pb2.PinRequest, model_pb2.Point)
 UNPIN = Method(_POINT, "Unpin", point_pb2.UnpinRequest, model_pb2.Point)
 
 PointRef = Point | str
 """A point, as the SDK gave it or by its id."""
+
+
+async def ready(wire: AsyncWire, point: str, bound: Bound) -> Point:
+    """POINT once it is ready or has failed, the wait given up once BOUND has run out."""
+    if bound.left() is not None:
+        now = point_of(await wire.unary(GET, point_pb2.GetRequest(point=point)))
+        if now.ready or now.failed is not None:
+            return now
+    return point_of(await wire.unary(READY, point_pb2.ReadyRequest(point=point), bound))
 
 
 class AsyncPoints:
@@ -67,9 +78,11 @@ class AsyncPoints:
         describe(request.described, name, labels, tags)
         return point_of(await self._wire.unary(UPDATE, request))
 
-    async def ready(self, point: PointRef) -> Point:
-        """POINT once it is ready or has failed, however long that takes."""
-        return point_of(await self._wire.unary(READY, point_pb2.ReadyRequest(point=ref(point, "point"))))
+    async def ready(self, point: PointRef, *, timeout: timedelta | None = None) -> Point:
+        """POINT once it is ready or has failed, however long that takes; given `timeout`, the wait is given up with
+        TimeoutError once that time has passed, the point read at least once. Only the wait ends: the point goes on
+        being kept."""
+        return await ready(self._wire, ref(point, "point"), Bound(timeout))
 
     async def remove(self, point: PointRef) -> PointId:
         """Removes the point, and its frozen disks with it; what machines and disks made from it share with it stays

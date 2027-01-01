@@ -942,6 +942,33 @@ mod made {
     }
 
     #[test]
+    fn a_disk_from_an_image_whose_layer_is_cut_half_way_twice_is_made_and_said_why_it_waited() {
+        let (image, digest) = crate::served_tests::served_cut(
+            vec![crate::served_tests::a_big_layer()],
+            0,
+            crate::served_tests::Framing::Length,
+            2,
+        );
+        let Reach::Public(public) = crate::served_tests::known(&image) else {
+            unreachable!("the registry is reached as public");
+        };
+        let made = made_reaching(
+            &Source::Image {
+                image,
+                digest,
+                credentials: None,
+                size: 256 * MIB,
+                architecture: Architecture::of_this_host(),
+            },
+            &public,
+        );
+
+        assert!(made.made.says.is_some_and(|says| says.args == ["/hello"]));
+        clean(&made.read);
+        waited_for(&made.waits, "layer's bytes stopped after");
+    }
+
+    #[test]
     fn a_disk_from_a_url_whose_server_answers_unavailable_twice_is_made_and_said_why_it_waited() {
         let served: Vec<u8> = (0..1 << 20).map(|at: u32| (at % 251) as u8).collect();
         let url = serve_each(vec![
@@ -1582,6 +1609,34 @@ mod made {
                 if reason.contains("unpack to more than") && reason.contains(&format!("{} bytes", crate::disk::UNPACKED_MOST_TIMES * least))),
             "{failed:?}"
         );
+    }
+
+    /// A disk from an image whose layer removes /app and a later one makes it
+    /// again holds in /app only what the later one put there.
+    #[test]
+    fn a_disk_holds_nothing_of_a_directory_a_layer_removes_and_a_later_one_makes_again() {
+        let (image, digest) = crate::served_tests::an_app_removed_and_made_again();
+        let Reach::Public(public) = crate::served_tests::known(&image) else {
+            unreachable!("the registry is reached as public");
+        };
+        let made = made_reaching(
+            &Source::Image {
+                image,
+                digest,
+                credentials: None,
+                size: 64 * MIB,
+                architecture: Architecture::of_this_host(),
+            },
+            &public,
+        );
+        clean(&made.read);
+        let (code, said) = sbin("debugfs", &["-R", "ls -l /app"], &made.read);
+        assert_eq!(code, 0, "{said}");
+        assert!(said.contains("new.conf"), "{said}");
+        assert!(!said.contains("old.conf"), "{said}");
+        let (code, said) = sbin("debugfs", &["-R", "cat /etc/kept"], &made.read);
+        assert_eq!(code, 0, "{said}");
+        assert!(said.starts_with("kept"), "{said}");
     }
 
     #[test]

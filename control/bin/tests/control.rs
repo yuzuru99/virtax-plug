@@ -29,6 +29,11 @@ use virtax_program::testing::{Running, loopback, tcp};
 
 const PATIENCE: Duration = Duration::from_secs(20);
 
+/// How long a node that says nothing takes to be found dead: the least
+/// dead_after there is (30 s, three of its reports), a health check's turn,
+/// and room for a slow host.
+const FOUND_DEAD_WITHIN: Duration = Duration::from_secs(50);
+
 fn start(config: &Path) -> Running {
     Running::start(
         env!("CARGO_BIN_EXE_virtax-control"),
@@ -50,7 +55,7 @@ fn configure_with(directory: &Path, address: Ipv4Addr, more: &str) -> std::path:
             controls = [{{ name = "ctl-0", at = "{address}" }}]
             kek = "kek"
             node_key = "node-key"
-            dead_after = 2
+            dead_after = 30
             ranges = [{{ name = "ports", use = "ports", blocks = ["10.99.0.0/30"] }}]
             {more}
 
@@ -201,8 +206,12 @@ async fn networks_disks_and_machines_are_kept_by_the_cluster_and_refused_as_the_
 
         let node = |health: Health| {
             let mut cluster = cluster.clone();
+            let within = match health {
+                Health::Dead => FOUND_DEAD_WITHIN,
+                Health::Alive => PATIENCE,
+            };
             async move {
-                tokio::time::timeout(PATIENCE, async {
+                tokio::time::timeout(within, async {
                     loop {
                         let answer = cluster
                             .node(cluster::NodeRequest {

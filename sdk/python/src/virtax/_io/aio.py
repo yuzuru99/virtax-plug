@@ -11,7 +11,7 @@ import contextlib
 import socket
 import ssl
 import time
-from collections.abc import AsyncIterator, Callable, Coroutine, Sequence
+from collections.abc import AsyncIterator, Awaitable, Callable, Coroutine, Sequence
 from typing import Any, Generic, TypeVar
 
 import grpc
@@ -32,6 +32,11 @@ Answer = TypeVar("Answer")
 
 RpcError = grpc.aio.AioRpcError
 Metadata = tuple[tuple[str, str | bytes], ...]
+
+
+class Unanswered(Exception):
+    """A call whose answer is due at once that was not answered within its bound, and was given up."""
+
 
 # The most one answer of the control API may be, as in every client: a list of every machine is one message.
 MOST_ANSWER = 1 << 30
@@ -81,9 +86,18 @@ class Channel:
         serialize: Callable[[Request], bytes],
         deserialize: Callable[[bytes], Answer],
         metadata: Metadata,
+        within: float | None = None,
     ) -> Answer:
+        """The call's answer; with WITHIN, Unanswered once it has not come within that many seconds."""
         call = self._channel.unary_unary(path, request_serializer=serialize, response_deserializer=deserialize)
-        return await call(request, metadata=metadata)
+        answering = call(request, metadata=metadata)
+        if within is None:
+            return await answering
+        try:
+            return await asyncio.wait_for(_answer(answering), within)
+        except asyncio.TimeoutError:
+            answering.cancel()
+            raise Unanswered from None
 
     async def upload(
         self,
@@ -92,9 +106,29 @@ class Channel:
         serialize: Callable[[Request], bytes],
         deserialize: Callable[[bytes], Answer],
         metadata: Metadata,
+        within: float | None = None,
     ) -> Answer:
+        """The call's answer; with WITHIN, Unanswered once that many seconds have passed since the last request was
+        handed on, or since the requests ended, with no answer. Time spent waiting for REQUESTS' next one is not
+        counted: it is the caller's."""
         call = self._channel.stream_unary(path, request_serializer=serialize, response_deserializer=deserialize)
-        return await call(requests, metadata=metadata)
+        if within is None:
+            return await call(requests, metadata=metadata)
+        since = _Since()
+        answering = call(since.counted(requests), metadata=metadata)
+        waiting = asyncio.ensure_future(_answer(answering))
+        try:
+            while True:
+                done, _ = await asyncio.wait({waiting}, timeout=since.left(within))
+                if done:
+                    return waiting.result()
+                if since.over(within):
+                    answering.cancel()
+                    raise Unanswered
+        finally:
+            if not waiting.done():
+                waiting.cancel()
+                answering.cancel()
 
     def stream(
         self,
@@ -127,6 +161,32 @@ class Channel:
             asyncio.run_coroutine_threadsafe(self._channel.close(), self._loop)
 
 
+async def _answer(call: Awaitable[Answer]) -> Answer:
+    return await call
+
+
+class _Since:
+    """When an upload's last request was handed on, or its requests ended: None while the caller's next is awaited."""
+
+    def __init__(self) -> None:
+        self.at: float | None = None
+
+    def left(self, within: float) -> float:
+        if self.at is None:
+            return within
+        return max(self.at + within - time.monotonic(), 0.0)
+
+    def over(self, within: float) -> bool:
+        return self.at is not None and time.monotonic() - self.at >= within
+
+    async def counted(self, requests: AsyncIterator[Request]) -> AsyncIterator[Request]:
+        async for request in requests:
+            self.at = time.monotonic()
+            yield request
+            self.at = None
+        self.at = time.monotonic()
+
+
 class Streaming(Generic[Answer]):
     """A call that answers a stream: started once the API has answered it, read item by item until it ends."""
 
@@ -137,9 +197,17 @@ class Streaming(Generic[Answer]):
         """Waits until the API has answered the call, at most WITHIN seconds when given: False when it has not."""
         return await _started(self._call, within)
 
-    async def next(self) -> Answer | None:
-        """The next item, or None once the stream has ended; a failure the stream ends with is raised."""
-        item = await self._call.read()
+    async def next(self, within: float | None = None) -> Answer | None:
+        """The next item, or None once the stream has ended; a failure the stream ends with is raised. With WITHIN,
+        Unanswered when nothing has come within that many seconds, and the call is cancelled."""
+        if within is None:
+            item = await self._call.read()
+        else:
+            try:
+                item = await asyncio.wait_for(self._call.read(), within)
+            except asyncio.TimeoutError:
+                self._call.cancel()
+                raise Unanswered from None
         if item is grpc.aio.EOF:
             return None
         return item  # type: ignore[return-value]

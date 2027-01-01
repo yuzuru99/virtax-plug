@@ -408,10 +408,17 @@ async fn a_machine_saved_while_paused_carries_on_from_its_state() {
     .await;
     tokio::time::sleep(Duration::from_millis(1500)).await;
     let _ = vm.pause();
-    let state = virtax_vmm::saved::decode(&virtax_vmm::saved::encode(
+    let mut state = virtax_vmm::saved::decode(&virtax_vmm::saved::encode(
         &vm.save().expect("the machine is saved again"),
     ))
     .unwrap();
+    assert!(
+        !state.taken_without_hypervisor,
+        "a whole save says it is whole"
+    );
+    // As a state taken without the hypervisor the machine runs itself would
+    // say: what the vmm it is carried on by says of it, until a whole save.
+    state.taken_without_hypervisor = true;
     tokio::task::spawn_blocking(move || drop(vm)).await.unwrap();
     {
         let ledger = ledger.lock().unwrap();
@@ -462,6 +469,20 @@ async fn a_machine_saved_while_paused_carries_on_from_its_state() {
         )
         .await;
     println!("\nvirtax-try: the machine went on where it was, uptime {before} then {after}");
+    assert!(
+        vm.restored_without_hypervisor(),
+        "carried on from a state taken without its hypervisor, it says so"
+    );
+    let _ = vm.pause();
+    let whole = vm.save().expect("saved whole");
+    assert!(
+        !whole.taken_without_hypervisor,
+        "a whole save says it is whole"
+    );
+    assert!(
+        !vm.restored_without_hypervisor(),
+        "and the vmm no longer says it runs on without it"
+    );
     tokio::task::spawn_blocking(move || drop(vm)).await.unwrap();
     assert_eq!(ledger.lock().unwrap().detached.len(), 2);
     if let Some((control, region, _)) = &module {

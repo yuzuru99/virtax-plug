@@ -4,8 +4,10 @@ from __future__ import annotations
 
 import builtins
 from collections.abc import Mapping, Sequence
+from datetime import timedelta
 
 from virtax import _given
+from virtax._bound import Bound
 from virtax._common import describe, matching, ref
 from virtax._convert import decode, encode, given
 from virtax._ids import HostName
@@ -23,7 +25,7 @@ ISSUE = Method(_CERTIFICATE, "Issue", certificate_pb2.IssueRequest, ingress_pb2.
 GET = Method(_CERTIFICATE, "Get", certificate_pb2.GetRequest, ingress_pb2.Certificate)
 LIST = Method(_CERTIFICATE, "List", certificate_pb2.ListRequest, certificate_pb2.ListAnswer)
 UPDATE = Method(_CERTIFICATE, "Update", certificate_pb2.UpdateRequest, ingress_pb2.Certificate)
-READY = Method(_CERTIFICATE, "Ready", certificate_pb2.ReadyRequest, ingress_pb2.Certificate)
+READY = Method(_CERTIFICATE, "Ready", certificate_pb2.ReadyRequest, ingress_pb2.Certificate, waits=True)
 RENEW = Method(_CERTIFICATE, "Renew", certificate_pb2.RenewRequest, ingress_pb2.Certificate)
 REMOVE = Method(_CERTIFICATE, "Remove", certificate_pb2.RemoveRequest, certificate_pb2.RemoveAnswer)
 
@@ -122,10 +124,18 @@ class AsyncCertificates:
         describe(request.described, name, labels, tags)
         return decode(Certificate, await self._wire.unary(UPDATE, request))
 
-    async def ready(self, certificate: CertificateRef) -> Certificate:
-        """CERTIFICATE once it is issued or has failed, however long that takes."""
-        request = certificate_pb2.ReadyRequest(certificate=ref(certificate, "certificate"))
-        return decode(Certificate, await self._wire.unary(READY, request))
+    async def ready(self, certificate: CertificateRef, *, timeout: timedelta | None = None) -> Certificate:
+        """CERTIFICATE once it is issued or has failed, however long that takes; given `timeout`, the wait is given up
+        with TimeoutError once that time has passed, the certificate read at least once. Only the wait ends: the
+        certificate goes on being got."""
+        bound = Bound(timeout)
+        name = ref(certificate, "certificate")
+        if bound.left() is not None:
+            now = decode(Certificate, await self._wire.unary(GET, certificate_pb2.GetRequest(certificate=name)))
+            if now.state in ("issued", "failed"):
+                return now
+        request = certificate_pb2.ReadyRequest(certificate=name)
+        return decode(Certificate, await self._wire.unary(READY, request, bound))
 
     async def renew(self, certificate: CertificateRef) -> Certificate:
         """The cluster gets CERTIFICATE anew from its issuer now."""

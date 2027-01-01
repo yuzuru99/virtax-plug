@@ -62,7 +62,7 @@ name_servers = ["1.1.1.1", "8.8.8.8"]
 
 # Optional cluster-wide timing knobs (in seconds):
 # sessions_last = 2592000          # console/OIDC session TTL (default: 30 days)
-# dead_after = 30                  # heartbeat timeout before marking a node dead (default: 30)
+# dead_after = 30                  # heartbeat timeout before marking a node dead (default and least: 30)
 # left_behind = 3600               # how long a moved VM's outbound flows stay forwarded via its old worker (default: 3600)
 # move_still = 0.05                # how long a moving VM is held still for the switch, what a move aims at (default: 0.05)
 # move_still_at_most = 1           # the longest a moving VM may be held still before the switch is called off (default: 1)

@@ -18,6 +18,7 @@ use crate::OutsideApi;
 use crate::api;
 use crate::api::cluster::cluster_client::ClusterClient;
 use crate::api::cluster::{LeadershipAnswer, LeadershipRequest};
+use crate::bound::{self, Bound};
 use crate::proof::Carry;
 use crate::wait::{self, Waiting, Waits, Words};
 
@@ -65,6 +66,8 @@ struct Shared {
 struct State {
     nodes: Vec<(SocketAddr, Node)>,
     leading: Option<Leading>,
+    /// The node a call was last given up on unanswered: called only while no other answers.
+    passed_over: Option<SocketAddr>,
 }
 
 enum Node {
@@ -95,8 +98,8 @@ impl Drop for Watched {
 enum Way {
     Searching,
     Silent,
-    Node(Channel),
-    Leader(Channel),
+    Node(SocketAddr, Channel),
+    Leader(SocketAddr, Channel),
 }
 
 struct Followers(Vec<AbortHandle>);
@@ -105,6 +108,7 @@ impl Route {
     pub(crate) fn follow(known: Vec<SocketAddr>, silent: String, carry: &Carry) -> Self {
         let words = Words {
             unanswered: silent.clone(),
+            silent: "a control node".to_owned(),
             broken: "the connection to a control node broke before it answered".to_owned(),
             untrusted: silent.clone(),
             misnamed: silent.clone(),
@@ -119,6 +123,7 @@ impl Route {
         let host = api.host().to_owned();
         let words = Words {
             unanswered: format!("the API at {host} does not answer"),
+            silent: format!("the API at {host}"),
             broken: format!("the connection to the API at {host} broke before it answered"),
             untrusted: format!("the API at {host} shows a certificate that is not trusted here"),
             misnamed: format!("the API at {host} shows a certificate for another name"),
@@ -158,6 +163,7 @@ impl Following {
         let state = State {
             nodes: known.iter().map(|&at| (at, Node::Trying)).collect(),
             leading: None,
+            passed_over: None,
         };
         let (way, _) = watch::channel(state.way());
         let shared = Arc::new(Shared {
@@ -199,27 +205,63 @@ impl Service<Request<Body>> for Route {
         let reaching = self.reaching.clone();
         let waits = Arc::clone(&self.waits);
         let words = Arc::clone(&self.words);
+        let bound = Bound::of(&request);
         Box::pin(async move {
-            wait::through(&waits, &words, request, |request| reaching.once(request)).await
+            wait::through(&waits, &words, request, |request| {
+                let used = Arc::new(Mutex::new(None));
+                let passed_over = {
+                    let reaching = reaching.clone();
+                    let used = Arc::clone(&used);
+                    move || reaching.pass_over(*used.lock().unwrap_or_else(PoisonError::into_inner))
+                };
+                let reaching = reaching.clone();
+                bound::answered(
+                    bound,
+                    &words.silent,
+                    request,
+                    passed_over,
+                    move |request| async move { reaching.once(request, &used).await },
+                )
+            })
+            .await
         })
     }
 }
 
 impl Reaching {
-    async fn once(&self, request: Request<Body>) -> Result<Response<Body>, StdError> {
+    /// The call sent once, through the node `used` is then told of.
+    async fn once(
+        &self,
+        request: Request<Body>,
+        used: &Mutex<Option<SocketAddr>>,
+    ) -> Result<Response<Body>, StdError> {
         let mut channel = match self {
             Self::Outside(_, channel) => channel.clone(),
-            Self::Following(following) => following
-                .shared
-                .way
-                .subscribe()
-                .wait_for(|way| !matches!(way, Way::Searching))
-                .await?
-                .channel()
-                .ok_or_else(|| Status::unavailable(following.shared.silent.clone()))?,
+            Self::Following(following) => {
+                let (at, channel) = following
+                    .shared
+                    .way
+                    .subscribe()
+                    .wait_for(|way| !matches!(way, Way::Searching))
+                    .await?
+                    .channel()
+                    .ok_or_else(|| Status::unavailable(following.shared.silent.clone()))?;
+                *used.lock().unwrap_or_else(PoisonError::into_inner) = Some(at);
+                channel
+            }
         };
         poll_fn(|cx| channel.poll_ready(cx)).await?;
         Ok(channel.call(request).await?)
+    }
+}
+
+impl Reaching {
+    /// After a call given up unanswered at AT, the next goes to another node where one answers, as after a connection
+    /// that broke; the API as the outside reaches it has no other.
+    fn pass_over(&self, at: Option<SocketAddr>) {
+        if let (Self::Following(following), Some(at)) = (self, at) {
+            following.shared.change(|state| state.pass_over(at));
+        }
     }
 }
 
@@ -251,10 +293,19 @@ impl Shared {
 impl State {
     fn way(&self) -> Way {
         if let Some(leading) = &self.leading {
-            return Way::Leader(leading.channel.clone());
+            return Way::Leader(leading.at, leading.channel.clone());
         }
-        if let Some(channel) = self.nodes.iter().find_map(|(_, node)| node.answering()) {
-            return Way::Node(channel);
+        let answering =
+            |(at, node): &(SocketAddr, Node)| node.answering().map(|channel| (*at, channel));
+        let mut nodes = self.nodes.iter().filter_map(answering);
+        let first = nodes.next();
+        let other = first
+            .clone()
+            .into_iter()
+            .chain(nodes)
+            .find(|(at, _)| Some(*at) != self.passed_over);
+        if let Some((at, channel)) = other.or(first) {
+            return Way::Node(at, channel);
         }
         if self
             .nodes
@@ -279,6 +330,11 @@ impl State {
         if let Some((_, node)) = self.nodes.iter_mut().find(|(known, _)| *known == at) {
             *node = now;
         }
+    }
+
+    fn pass_over(&mut self, at: SocketAddr) {
+        self.unlead(at);
+        self.passed_over = Some(at);
     }
 
     fn unlead(&mut self, at: SocketAddr) {
@@ -331,9 +387,9 @@ impl Node {
 }
 
 impl Way {
-    fn channel(&self) -> Option<Channel> {
+    fn channel(&self) -> Option<(SocketAddr, Channel)> {
         match self {
-            Self::Node(channel) | Self::Leader(channel) => Some(channel.clone()),
+            Self::Node(at, channel) | Self::Leader(at, channel) => Some((*at, channel.clone())),
             Self::Searching | Self::Silent => None,
         }
     }

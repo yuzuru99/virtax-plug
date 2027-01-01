@@ -79,6 +79,11 @@ message Busy {
   // Whether that end was a fault, which why_ended says; false for a machine
   // that switched itself off, and from a vmm of an older build.
   bool faulted = 9;
+  // The machine was restored from a state taken without the hypervisor it
+  // runs itself (saved.State.taken_without_hypervisor), and no whole save of
+  // it was made since: its worker says so on it. False from a vmm of an
+  // older build.
+  bool restored_without_hypervisor = 10;
 }
 
 // What a vmm builds a machine as; a saved state only fits a machine built
@@ -104,6 +109,19 @@ message AsBuilt {
   // in the answer to a Holding that asks for them. Empty from a vmm that does
   // not say, and on arm64: then they are not compared before the restore.
   repeated uint32 msrs = 10;
+  // x86-64: the VMX capabilities (MSRs 0x480 to 0x493) of the host the
+  // machine runs on, by value, where the machine is shown VMX: what a
+  // hypervisor it runs itself was given, and what a worker it moves to must
+  // give alike for the nested state its processors may hold to be taken
+  // there. Said with `msrs`; empty where the machine is not shown VMX, from a
+  // vmm that does not say, and on arm64.
+  repeated virtax.vmm.saved.Msr vmx = 11;
+  // The newest version of the saved state the machine's state may be saved
+  // in: 2 once its processors were seen to hold a hypervisor it runs itself
+  // (x86-64; sampled as they run, and kept with the machine wherever it runs
+  // on), 1 otherwise. A worker whose vmm reads only older versions cannot
+  // take it. Said with `msrs`; 0 from a vmm that does not say, read as 1.
+  uint32 saved_in = 12;
 }
 
 message BlockQueues {
@@ -218,11 +236,22 @@ message StopRequest {
   optional double grace = 1;
 }
 
-message PauseRequest {}
+message PauseRequest {
+  // The machine is held still for a moment (a point taken of it, a move):
+  // it is running to whoever calls it, so a call asked until its resume
+  // waits for it and is carried then, never refused for its phase.
+  bool still = 1;
+}
 
 message ResumeRequest {}
 
-message SaveRequest {}
+message SaveRequest {
+  // A processor caught in system management mode while it holds a
+  // hypervisor the machine runs itself, which KVM cannot be given back
+  // whole, is saved without that hypervisor's state: where false (as from a
+  // worker that does not say), such a save is refused (HeldInSmm).
+  bool without_hypervisor = 1;
+}
 
 message Saved {
   bytes bytes = 1;
@@ -321,6 +350,11 @@ message CannotShow {
 message NotTaken {
   string register = 1;
 }
+
+// A save refused because a processor of the machine is in system
+// management mode while it holds a hypervisor the machine runs itself: it
+// may be asked again, or asked without that hypervisor.
+message HeldInSmm {}
 
 message OtherAssets {
   string taken = 1;

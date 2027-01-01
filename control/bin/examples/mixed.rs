@@ -9,10 +9,8 @@
 //!                                     member, once it has said its build
 //!   stand-in CONTROL NAME AT ARCH TO  a worker of ARCH (x86-64 or arm64) as
 //!                                     far as the cluster sees one: it says
-//!                                     its usage, its build applying rules
-//!                                     5 to TO and, while the cluster is
-//!                                     below rules 8 and it is arm64, that
-//!                                     it is held up; the disks it is asked
+//!                                     its usage and its build applying
+//!                                     rules 5 to TO; the disks it is asked
 //!                                     to make are told ready (when NAME is
 //!                                     the one MAKER names), and each
 //!                                     machine placed on it is told running
@@ -38,7 +36,6 @@ use virtax_machine::proto::{self as model, Architecture};
 type Failed = Box<dyn std::error::Error>;
 
 const PATIENCE: Duration = Duration::from_secs(60);
-const ARM_HELD: &str = "this worker is arm64, and takes machines once the cluster applies rules 8";
 
 fn channel(at: &str, port: u16) -> Result<Channel, Failed> {
     Ok(virtax_program::tcp_channel(at, port)?)
@@ -68,7 +65,6 @@ async fn main() {
     {
         ["drive", at, x86, arm] => drive(at, x86, arm).await,
         ["join", at, name, address] => join(at, name, address).await,
-        ["raised", at, machine, on] => raised(at, machine, on).await,
         ["gic", at, v3, v2, both] => gic(at, v3, v2, both).await,
         ["stand-in", control, name, at, arch, to] => stand_in(control, name, at, arch, to).await,
         _ => Err(
@@ -132,7 +128,6 @@ async fn stand_in(control: &str, name: &str, at: &str, arch: &str, to: &str) -> 
         NodesClient::with_interceptor(channel(control, virtax_cluster::ports::NODES)?, carry);
     let api = channel(control, PORT)?;
     let proof = proof()?;
-    let mut cluster = ClusterClient::with_interceptor(api.clone(), proof.clone());
     let mut disks = DiskClient::with_interceptor(api.clone(), proof.clone());
     let mut machines = MachineClient::with_interceptor(api, proof);
     let maker = std::env::var("MAKER").is_ok_and(|maker| maker == name);
@@ -144,13 +139,6 @@ async fn stand_in(control: &str, name: &str, at: &str, arch: &str, to: &str) -> 
         false => (32, 64 << 30),
     };
     loop {
-        let rules = cluster
-            .version(api::VersionRequest {})
-            .await
-            .map(|answer| answer.into_inner().rules)
-            .unwrap_or(0);
-        let held = (has.architecture == Architecture::Arm64 as i32 && rules < 8)
-            .then(|| String::from(ARM_HELD));
         let _ = nodes
             .usage(cluster::UsageRequest {
                 from: String::from(name),
@@ -162,7 +150,7 @@ async fn stand_in(control: &str, name: &str, at: &str, arch: &str, to: &str) -> 
                     ..Default::default()
                 }),
                 build: format!("stand-in-{to}"),
-                held,
+                held: None,
                 applies: Some(cluster::Applies { from: 5, to }),
             })
             .await;
@@ -423,13 +411,10 @@ async fn drive(at: &str, x86: &str, arm: &str) -> Result<(), Failed> {
     };
     let rules = driving.rules().await?;
     ok(&format!("the cluster applies rules {rules}"));
-    match rules {
-        7 => at_seven(&mut driving, x86, arm).await?,
-        8.. => at_eight(&mut driving, x86, arm).await?,
-        other => {
-            return Err(format!("the proof needs rules 7 or 8, the cluster is at {other}").into());
-        }
+    if rules < 8 {
+        return Err(format!("the proof needs rules 8 or newer, the cluster is at {rules}").into());
     }
+    at_eight(&mut driving, x86, arm).await?;
     println!("PASS");
     Ok(())
 }
@@ -602,86 +587,6 @@ async fn gic(at: &str, v3: &str, v2: &str, both: &str) -> Result<(), Failed> {
         "a move between two workers that give a gic-v2: {v2} to {both}"
     ));
     println!("PASS");
-    Ok(())
-}
-
-/// After the roll: the leader raises the rules to 8 by itself, and the
-/// machine started at 7 runs on where it was through the raise.
-async fn raised(at: &str, machine: &str, on: &str) -> Result<(), Failed> {
-    let api = channel(at, PORT)?;
-    let proof = proof()?;
-    let mut driving = Driving {
-        cluster: ClusterClient::with_interceptor(api.clone(), proof.clone()),
-        disks: DiskClient::with_interceptor(api.clone(), proof.clone()),
-        machines: MachineClient::with_interceptor(api, proof),
-    };
-    let cluster = &driving.cluster;
-    until("the rules raised to 8", || {
-        let mut cluster = cluster.clone();
-        async move {
-            let rules = cluster
-                .version(api::VersionRequest {})
-                .await
-                .ok()?
-                .into_inner()
-                .rules;
-            (rules >= 8).then_some(())
-        }
-    })
-    .await?;
-    ok("the leader raises the rules from 7 to 8 with the machine running");
-    let placed = driving.runs(machine).await?;
-    if placed.on.as_deref() != Some(on) {
-        return Err(format!(
-            "machine {machine} is on {:?} after the raise, not {on}",
-            placed.on
-        )
-        .into());
-    }
-    ok(&format!("machine {machine} still runs on {on} at rules 8"));
-    Ok(())
-}
-
-/// Below the eighth rules: the arm64 worker is held up and takes nothing; a
-/// machine of x86-64 runs on the x86-64 worker, so that the raise to 8 finds
-/// machines running.
-async fn at_seven(driving: &mut Driving, x86: &str, arm: &str) -> Result<(), Failed> {
-    let held = until(&format!("{arm} held up"), || {
-        let cluster = driving.cluster.clone();
-        let arm = String::from(arm);
-        async move { member(cluster, arm).await?.held }
-    })
-    .await?;
-    if held != ARM_HELD {
-        return Err(format!("{arm} is held up for another reason: {held}").into());
-    }
-    ok(&format!("{arm} says: {held}"));
-    let asked = driving
-        .disks
-        .from_image(disk::FromImageRequest {
-            image: String::from("registry.example/mixed:1"),
-            architecture: Some(Architecture::Arm64 as i32),
-            ..Default::default()
-        })
-        .await;
-    match asked {
-        Err(status) if status.code() == tonic::Code::Unavailable => {
-            ok("a disk of arm64 is refused below rules 8");
-        }
-        Ok(made) if made.get_ref().architecture.is_none() => {
-            ok(
-                "a control node of a build before rules 8 makes the disk and ignores the architecture it does not know",
-            );
-        }
-        other => return Err(format!("a disk of arm64 below rules 8: {other:?}").into()),
-    }
-    let disk = driving.image_disk(None).await?;
-    let placed = driving.running(&disk.id, None).await?;
-    let runs = driving.runs(&placed.id).await?;
-    if runs.on.as_deref() != Some(x86) {
-        return Err(format!("the machine runs on {:?}, not on {x86}", runs.on).into());
-    }
-    ok(&format!("machine {} runs on {x86} at rules 7", runs.id));
     Ok(())
 }
 

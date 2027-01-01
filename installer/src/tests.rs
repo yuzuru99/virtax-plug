@@ -413,7 +413,7 @@ fn renders_cluster_timing_acme_eab_and_services_into_node_configs() {
     let input = r#"
 [cluster]
 sessions_last = 86400
-dead_after = 15
+dead_after = 45
 left_behind = 900
 raise_after = 0
 default_issuer = "zerossl"
@@ -458,7 +458,7 @@ at = "10.0.0.1"
     let cfg: Configuration =
         toml::from_str(&rendered.controls[0].control_toml).expect("valid control.toml");
     assert_eq!(cfg.common.sessions_last, Seconds(86400));
-    assert_eq!(cfg.common.dead_after, Seconds(15));
+    assert_eq!(cfg.common.dead_after, Seconds(45));
     assert_eq!(cfg.common.left_behind, Seconds(900));
     assert_eq!(cfg.common.raise_after, Seconds(0));
     assert_eq!(cfg.common.issuers.len(), 2);
@@ -1707,4 +1707,24 @@ fn one_file_written_two_ways_is_one_file() {
         "/var/lib/virtax/pool2.img",
     ))
     .expect("two files");
+}
+
+/// A dead_after under three of a node's reports is refused in its words; 30
+/// and more are taken.
+#[test]
+fn a_dead_after_under_three_reports_is_refused() {
+    for seconds in [0, 5, 29] {
+        let input = format!("[cluster]\ndead_after = {seconds}\n\n{}", controls(1));
+        let error = ClusterSpec::parse(&input).expect_err("refused");
+        assert_eq!(
+            error.to_string(),
+            format!(
+                "cluster.dead_after = {seconds} is less than 30 seconds: a worker or an ingress node reports every ten seconds, and one under three reports would be found dead between two of them"
+            )
+        );
+    }
+    for seconds in [30, 90] {
+        let input = format!("[cluster]\ndead_after = {seconds}\n\n{}", controls(1));
+        ClusterSpec::parse(&input).expect("taken");
+    }
 }

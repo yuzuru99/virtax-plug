@@ -1,3 +1,4 @@
+mod bound;
 mod name;
 mod proof;
 mod route;
@@ -10,6 +11,7 @@ use std::net::SocketAddr;
 use tonic::service::interceptor::InterceptedService;
 use tonic::transport::{Certificate, ClientTlsConfig, Endpoint};
 
+pub use bound::{ANSWER_WITHIN, DueAtOnce, WAITS, answer_within_up_to};
 pub use name::{Api, ApiName, InvalidApi, InvalidApiName, InvalidOutsideApi, OutsideApi};
 pub use proof::{Carry, InvalidProof, Proof};
 pub use route::Route;

@@ -902,7 +902,7 @@ export class Machines$ implements Machines {
     const request: W = { machine: inward("machine", ref(machine)) };
     if (options.follow !== undefined) request["follow"] = options.follow;
     if (options.tail !== undefined) request["tail"] = options.tail;
-    for await (const line of this.wire.stream("Inside", "Logs", request, options)) {
+    for await (const line of this.wire.stream("Inside", "Logs", request, options, options.follow !== true)) {
       yield { at: time(line["at"]), stream: word(line["stream"], "stream") as "output" | "errors", line: line["line"] };
     }
   }

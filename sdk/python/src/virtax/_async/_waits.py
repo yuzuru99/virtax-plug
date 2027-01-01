@@ -15,6 +15,7 @@ from collections.abc import AsyncIterator, Awaitable, Callable
 from dataclasses import dataclass
 from typing import Generic, TypeVar
 
+from virtax._bound import Bound
 from virtax._failures import Missing, NoSuchMachine
 from virtax._proto.virtax.cluster import cluster_pb2 as cluster_model
 from virtax._proto.virtax.control import machine_pb2
@@ -84,10 +85,11 @@ _REMOVED = "removed"
 _CALLED_OFF = "called-off"
 
 
-async def _next(events: AsyncFollowing) -> tuple[str, str]:
+async def _next(events: AsyncFollowing, bound: Bound) -> tuple[str, str]:
     """What the next event says of the machine, or that it is to be read again: nothing came within three seconds,
-    or the events were followed again."""
-    event = await events.next(READ_EVERY)
+    or the events were followed again; the wait given up once BOUND has run out."""
+    bound.check()
+    event = await events.next(bound.within(READ_EVERY))
     if isinstance(event, MachineMoved):
         return ("moved", event.to)
     if isinstance(event, MachineCalledOff):
@@ -146,7 +148,9 @@ def _judged(now: cluster_model.Placed, until: _Until, asked: str | None, seen: _
     return None
 
 
-async def _settle(wire: AsyncWire, events: AsyncFollowing, machine: str, until: _Until, asked: str | None) -> Ended:
+async def _settle(
+    wire: AsyncWire, events: AsyncFollowing, machine: str, until: _Until, asked: str | None, bound: Bound
+) -> Ended:
     seen = _Seen()
     while True:
         now = await _read(wire, machine)
@@ -155,7 +159,7 @@ async def _settle(wire: AsyncWire, events: AsyncFollowing, machine: str, until: 
         ended = _judged(now, until, asked, seen)
         if ended is not None:
             return ended
-        kind, where = await _next(events)
+        kind, where = await _next(events, bound)
         if kind == "moved" and isinstance(until, _Moved) and until.to is not None and where == until.to:
             seen.switched = True
             seen.current = True
@@ -169,6 +173,7 @@ async def arrive(
     phase: str,
     asked: str | None,
     ask: Callable[[], Awaitable[str]],
+    bound: Bound,
 ) -> Ended:
     """ASK made once the events about MACHINE (every machine's, for one not made yet) have started, then waited on
     until the machine is in PHASE, or what was asked is called off, or it is wanted otherwise."""
@@ -177,24 +182,26 @@ async def arrive(
     try:
         made = await ask()
         events.machine = made
-        return await _settle(wire, events, made, _Phase(phase), asked)
+        return await _settle(wire, events, made, _Phase(phase), asked, bound)
     finally:
         await events.aclose()
 
 
-async def move(wire: AsyncWire, machine: str, ask: Callable[[], Awaitable[tuple[str | None, str | None]]]) -> Ended:
+async def move(
+    wire: AsyncWire, machine: str, ask: Callable[[], Awaitable[tuple[str | None, str | None]]], bound: Bound
+) -> Ended:
     """A move asked once the events have started, waited on until the machine is on the worker the move's answer says
     it is going to and no longer arriving there."""
     events = AsyncFollowing(wire, machine=machine)
     await events.open()
     try:
         from_, to = await ask()
-        return await _settle(wire, events, machine, _Moved(from_, to), "move")
+        return await _settle(wire, events, machine, _Moved(from_, to), "move", bound)
     finally:
         await events.aclose()
 
 
-async def until(wire: AsyncWire, machine: str, phase: str) -> cluster_model.Placed:
+async def until(wire: AsyncWire, machine: str, phase: str, bound: Bound) -> cluster_model.Placed:
     """MACHINE waited for until it is in PHASE, without asking anything of it; a machine removed meanwhile is the
     failure machine.get gives."""
     events = AsyncFollowing(wire, machine=machine)
@@ -204,11 +211,14 @@ async def until(wire: AsyncWire, machine: str, phase: str) -> cluster_model.Plac
             now = await _read(wire, machine)
             if word(_PHASE, now.phase) == phase:
                 return now
-            kind, _ = await _next(events)
+            kind, _ = await _next(events, bound)
             if kind == _REMOVED:
                 await _read(wire, machine)
     finally:
         await events.aclose()
+
+
+_UNBOUNDED = Bound(None)
 
 
 class AsyncWatch(Generic[M]):
@@ -235,7 +245,7 @@ class AsyncWatch(Generic[M]):
         assert self._events is not None
         while not self._ended:
             if self._given is not None:
-                kind, _ = await _next(self._events)
+                kind, _ = await _next(self._events, _UNBOUNDED)
                 if kind == _REMOVED:
                     break
             try:

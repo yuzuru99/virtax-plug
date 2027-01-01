@@ -519,7 +519,7 @@ impl Worker {
         let since = Instant::now();
         held.vmm
             .orders
-            .pause(vmm::PauseRequest {})
+            .pause(vmm::PauseRequest { still: false })
             .await
             .map_err(status("pause"))?;
         let paused = since.elapsed();
@@ -527,7 +527,7 @@ impl Worker {
             let saved = held
                 .vmm
                 .orders
-                .save(vmm::SaveRequest {})
+                .save(vmm::SaveRequest::default())
                 .await
                 .map_err(status("save"))?
                 .into_inner();

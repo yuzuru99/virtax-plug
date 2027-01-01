@@ -3,22 +3,76 @@ use prost::Message;
 use crate::proto::saved::State;
 
 const MAGIC: &[u8; 8] = b"virtax-s";
-pub const VERSION: u32 = 1;
+/// The newest version of the state this vmm reads and writes.
+pub const VERSION: u32 = 2;
+/// The version of a state none of whose processors holds anything of a
+/// hypervisor the machine runs itself: such a state is written so, and a vmm
+/// of a build before reads it as it always did.
+const WITHOUT_NESTED: u32 = 1;
 
 #[derive(Debug, thiserror::Error, PartialEq, Eq)]
 pub enum Undecodable {
     #[error("it is not a state a vmm saved")]
     Foreign,
-    #[error("it was saved in version {0} of the state, and this vmm reads only version {VERSION}")]
+    #[error(
+        "it was saved in version {0} of the state, and this vmm reads only versions {WITHOUT_NESTED} to {VERSION}"
+    )]
     Version(u32),
     #[error("it is damaged: {0}")]
     Damaged(String),
 }
 
+/// The version a state is written in: [`VERSION`] where a processor holds
+/// something of a hypervisor the machine runs itself, which a vmm that knows
+/// no such state must refuse rather than restore without it; else
+/// [`WITHOUT_NESTED`], which every vmm reads.
+fn version_of(state: &State) -> u32 {
+    match state
+        .processors
+        .iter()
+        .any(|processor| !processor.nested.is_empty())
+    {
+        true => VERSION,
+        false => WITHOUT_NESTED,
+    }
+}
+
+/// Whether this vmm reads a state of `version`.
+pub fn reads(version: u32) -> bool {
+    (WITHOUT_NESTED..=VERSION).contains(&version)
+}
+
+/// The newest version a machine's state may be saved in: [`VERSION`] where
+/// its processors were `seen` to hold a hypervisor it runs itself, and the
+/// version before it otherwise.
+pub fn saved_in(seen: bool) -> u32 {
+    match seen {
+        true => VERSION,
+        false => WITHOUT_NESTED,
+    }
+}
+
+/// Whether the machine whose state is `state` was seen to hold a hypervisor
+/// it runs itself: its state says it was, here or where it ran before, or a
+/// processor of it was saved with its nested state.
+pub fn hypervisor_seen(state: &State) -> bool {
+    state.hypervisor_seen
+        || state
+            .processors
+            .iter()
+            .any(|processor| !processor.nested.is_empty())
+}
+
+/// The newest version of the saved state a worker reads, from what it said:
+/// a worker that said nothing reads the first version alone.
+pub fn read_up_to(said: u32) -> u32 {
+    said.max(WITHOUT_NESTED)
+}
+
 pub fn encode(state: &State) -> Vec<u8> {
     let mut bytes = Vec::with_capacity(MAGIC.len() + 4 + state.encoded_len());
     bytes.extend_from_slice(MAGIC);
-    bytes.extend_from_slice(&VERSION.to_le_bytes());
+    bytes.extend_from_slice(&version_of(state).to_le_bytes());
     state
         .encode(&mut bytes)
         .expect("a Vec grows to hold the state");
@@ -29,7 +83,7 @@ pub fn decode(bytes: &[u8]) -> Result<State, Undecodable> {
     let rest = bytes.strip_prefix(MAGIC).ok_or(Undecodable::Foreign)?;
     let (version, body) = rest.split_first_chunk::<4>().ok_or(Undecodable::Foreign)?;
     let version = u32::from_le_bytes(*version);
-    if version != VERSION {
+    if !reads(version) {
         return Err(Undecodable::Version(version));
     }
     State::decode(body).map_err(|error| Undecodable::Damaged(error.to_string()))
@@ -66,7 +120,7 @@ mod tests {
             devices: Vec::new(),
         };
         let mut old = MAGIC.to_vec();
-        old.extend_from_slice(&VERSION.to_le_bytes());
+        old.extend_from_slice(&WITHOUT_NESTED.to_le_bytes());
         old.extend_from_slice(&before.encode_to_vec());
         assert!(decode(&old).unwrap().owed.is_empty());
     }
@@ -103,7 +157,7 @@ mod tests {
             }),
         };
         let mut old = MAGIC.to_vec();
-        old.extend_from_slice(&VERSION.to_le_bytes());
+        old.extend_from_slice(&WITHOUT_NESTED.to_le_bytes());
         old.extend_from_slice(&before.encode_to_vec());
         let legacy = decode(&old).unwrap().legacy.unwrap();
         assert_eq!(
@@ -138,6 +192,125 @@ mod tests {
             ..State::default()
         };
         assert_eq!(decode(&encode(&state)), Ok(state));
+    }
+
+    /// What a vmm of the build before does with a state's head: it reads
+    /// version 1 only, and refuses any other in its own words.
+    fn read_by_a_build_before(bytes: &[u8]) -> Result<State, String> {
+        let version = u32::from_le_bytes(bytes[MAGIC.len()..MAGIC.len() + 4].try_into().unwrap());
+        if version != 1 {
+            return Err(format!(
+                "it was saved in version {version} of the state, and this vmm reads only version 1"
+            ));
+        }
+        State::decode(&bytes[MAGIC.len() + 4..]).map_err(|error| error.to_string())
+    }
+
+    /// A state none of whose processors holds anything of a hypervisor the
+    /// machine runs itself is written in version 1, which a vmm of the build
+    /// before reads as it always did: nothing to carry.
+    #[test]
+    fn a_state_with_no_hypervisor_of_its_own_is_read_by_a_build_before() {
+        let state = State {
+            cpus: 2,
+            processors: vec![crate::proto::saved::Processor::default(); 2],
+            ..State::default()
+        };
+        let bytes = encode(&state);
+        assert_eq!(bytes[MAGIC.len()..MAGIC.len() + 4], 1u32.to_le_bytes());
+        assert_eq!(read_by_a_build_before(&bytes), Ok(state.clone()));
+        assert_eq!(decode(&bytes), Ok(state));
+    }
+
+    /// A machine seen to hold a hypervisor it runs itself keeps that in its
+    /// state, wherever the state goes (a move, a hibernation, a point), and
+    /// the vmm it is restored by is told it again; a state that says only
+    /// that, its processors holding none now, stays of version 1, which a
+    /// vmm of the build before reads (it knows no such field, and leaves it).
+    #[test]
+    fn a_machine_seen_with_a_hypervisor_keeps_it_in_its_state() {
+        let seen = State {
+            cpus: 1,
+            processors: vec![crate::proto::saved::Processor::default()],
+            hypervisor_seen: true,
+            ..State::default()
+        };
+        let bytes = encode(&seen);
+        assert_eq!(bytes[MAGIC.len()..MAGIC.len() + 4], 1u32.to_le_bytes());
+        let read = decode(&bytes).expect("read");
+        assert!(hypervisor_seen(&read), "kept through its state");
+        let holding = State {
+            processors: vec![crate::proto::saved::Processor {
+                nested: vec![1],
+                ..Default::default()
+            }],
+            ..State::default()
+        };
+        assert!(hypervisor_seen(&holding), "a processor saved with one");
+        assert!(!hypervisor_seen(&State::default()), "one never seen");
+    }
+
+    /// The state of a vmm of 0.1.29, which knows a machine seen with a
+    /// hypervisor of its own but not one taken without it.
+    #[derive(Clone, PartialEq, prost::Message)]
+    struct Of0129 {
+        #[prost(uint32, tag = "2")]
+        cpus: u32,
+        #[prost(bool, tag = "14")]
+        hypervisor_seen: bool,
+    }
+
+    /// A state taken without the hypervisor the machine runs itself keeps
+    /// none of its nested state: it is of version 1, and a vmm of 0.1.29
+    /// reads it, skipping the field it does not know, as a state with none;
+    /// this build reads it with the field.
+    #[test]
+    fn a_state_taken_without_its_hypervisor_is_of_version_1_and_read_by_0_1_29() {
+        let state = State {
+            cpus: 2,
+            processors: vec![crate::proto::saved::Processor::default(); 2],
+            hypervisor_seen: true,
+            taken_without_hypervisor: true,
+            ..State::default()
+        };
+        let bytes = encode(&state);
+        assert_eq!(bytes[MAGIC.len()..MAGIC.len() + 4], 1u32.to_le_bytes());
+        let read = Of0129::decode(&bytes[MAGIC.len() + 4..]).expect("read by 0.1.29");
+        assert_eq!(
+            read,
+            Of0129 {
+                cpus: 2,
+                hypervisor_seen: true
+            }
+        );
+        assert!(decode(&bytes).expect("read").taken_without_hypervisor);
+    }
+
+    /// A state one of whose processors holds a hypervisor's state of its
+    /// own is written in version 2: a vmm of the build before refuses it in
+    /// words, and never restores the machine without it; this build reads it.
+    #[test]
+    fn a_state_with_a_hypervisor_of_its_own_is_refused_by_a_build_before() {
+        let state = State {
+            cpus: 2,
+            processors: vec![
+                crate::proto::saved::Processor::default(),
+                crate::proto::saved::Processor {
+                    nested: vec![1, 2, 3],
+                    ..Default::default()
+                },
+            ],
+            ..State::default()
+        };
+        let bytes = encode(&state);
+        assert_eq!(bytes[MAGIC.len()..MAGIC.len() + 4], 2u32.to_le_bytes());
+        assert_eq!(
+            read_by_a_build_before(&bytes),
+            Err(String::from(
+                "it was saved in version 2 of the state, and this vmm reads only version 1"
+            ))
+        );
+        assert_eq!(decode(&bytes), Ok(state));
     }
 
     #[test]

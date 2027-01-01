@@ -6,7 +6,7 @@
 
 <p align="center"><a href="https://youtu.be/fmyaAXSoJ8w">Watch it in 98 seconds</a>. One house is one machine, one lit window is one write that reached the disk.<br>The terminal in it is the real tool, recorded on our servers.</p>
 
-<p align="center">Runs on Virtax <b>0.1.26</b>, <b>0.1.27</b>, <b>0.1.28</b> and <b>0.1.29</b> (<a href="#which-virtax-it-runs-on">which branch for which</a>).</p>
+<p align="center">Runs on Virtax <b>0.1.26</b>, <b>0.1.27</b>, <b>0.1.28</b>, <b>0.1.29</b> and <b>0.1.30</b> (<a href="#which-virtax-it-runs-on">which branch for which</a>).</p>
 
 [Virtax](README.virtax.md) can freeze a running machine and start as many copies of it as you like. **Plug lets you do that in the middle of a disk request.** You write the disk, or another device, as an ordinary program, and it forks along with its machine. The request it was working on comes along too, and every copy can end it in its own way.
 
@@ -187,7 +187,7 @@ A request that was lost would never end. One answered twice, or in the wrong mac
 | **900,000 requests** over 100 live moves between two servers | 0 wrong |
 | Captured a machine 25 times with a ten-second request under way | it was held for 3.1 ms at the median, 7.0 ms at worst |
 | Looked at 154 disks in two different ways | 154 came out the same |
-| Ran Virtax's own tests with the change | some 5,800 pass, none fails ([more](#tests)) |
+| Ran Virtax's own tests with the change | some 5,800 pass, none fails for it ([more](#tests)) |
 
 ```console
 $ sudo -E ledger --base DISK --forks 60 --seed 7
@@ -224,7 +224,7 @@ $ sudo -E ledger --base DISK --moves 100 --between worker-0 worker-1 --requests 
 
 ## What is new
 
-Everything in the table above, on top of Virtax 0.1.29: about 2,500 lines in the platform, 5,000 in `device/`, and 1,400 of tests. Virtax had two kinds of device, block and net, both its own, and finishes their requests before a capture is done.
+Everything in the table above, on top of Virtax 0.1.30: about 2,500 lines in the platform, 5,000 in `device/`, and 1,400 of tests. Virtax had two kinds of device, block and net, both its own, and finishes their requests before a capture is done.
 
 What others do, as far as we could find:
 
@@ -255,11 +255,12 @@ A cluster with our first build of Plug, from before 31 December, comes along too
 
 | Virtax | Plug for it | |
 |---|---|---|
-| **0.1.29** | the `main` branch | installed and tested, takes an older cluster there |
+| **0.1.30** | the `main` branch | installed and tested, takes an older cluster there |
+| **0.1.29** | the `virtax-0.1.29` branch | installed and tested |
 | **0.1.28** | the `virtax-0.1.28` branch | installed and tested |
 | **0.1.27** | the `virtax-0.1.27` branch | installed and tested |
 | **0.1.26** | the `virtax-0.1.26` branch | installed and tested |
-| newer than 0.1.29 | not yet | Plug needs an update of its own for each release of Virtax |
+| newer than 0.1.30 | not yet | Plug needs an update of its own for each release of Virtax |
 
 Plug changes Virtax itself, so a new Virtax does not have it until we have put it there and tested it. A cluster with Plug stays on its release until then. `device/install` looks at what the servers have, and refuses one whose Virtax is newer than its own before it changes anything.
 
@@ -269,7 +270,7 @@ Plug changes Virtax itself, so a new Virtax does not have it until we have put i
 device/onto 0.1.27                   # in ../virtax-plug-0.1.27: build and install from there
 ```
 
-For 0.1.26 to 0.1.28 it takes the branch. For a release newer than this table, after `./setup --release` here, it fetches the release from Virtax, makes Plug's change to it, and has the compiler look at the result. If that release changed the very lines Plug changes, it stops and names them. What it makes compiles, but we have not tested it.
+For 0.1.26 to 0.1.29 it takes the branch. For a release newer than this table, after `./setup --release` here, it fetches the release from Virtax, makes Plug's change to it, and has the compiler look at the result. If that release changed the very lines Plug changes, it stops and names them. What it makes compiles, but we have not tested it.
 
 ### Try it
 
@@ -301,11 +302,11 @@ sudo -E env "PATH=$PATH" cargo test -p virtax-vmm --lib -- --ignored served::tes
 
 The first has a machine that means harm put on a queue what no driver would. The second is thirteen tests of the monitor's side against a program that runs as a worker's would: a request under way in three forks, a device's clock over a hold, every request answered once over 200 stops, and programs that hang, say too much, or end at the worst moment.
 
-Each of 0.1.26 to 0.1.29 was installed with Plug on Ubuntu 24.04 with Linux 7.0, and the village, the SQLite scenario and `ledger` run. The village lost the same 31 of 64 houses each time.
+Each of 0.1.26 to 0.1.30 was installed with Plug on Ubuntu 24.04 with Linux 7.0, and the village, the SQLite scenario and `ledger` run. The village lost the same 31 of 64 houses each time.
 
 `device/install` was also run over all it may find: nothing, Virtax without Plug, Plug on an older release, and our first build. A machine hibernated before woke after it with its memory and its disks as they were, and a point captured before could still be forked. On two servers a machine kept running while both were changed from Virtax to Plug, and stood still for a second and a half at most. After that, 40 moves with requests under way had none answered wrong. Stopped at seven moments, it went through each time when it was run again. Once a worker was left drained, and `vx node undrain` brought it back, as `device/install` says when it is stopped.
 
-Virtax's own tests pass with the change on 0.1.29: 292 of the monitor and 115 that need KVM, 15 that save a whole machine and carry it on, 1,281 of the cluster's library, and some 4,100 of the worker, storage, ingress, control plane, installer, guest's init, SDK and `vx`. None was run on arm64. The suite was worth having. One of its KVM tests failed beside ours and never alone, and showed that starting a device's program forked the monitor, which takes private memory out of the machine's sight. It is started without a fork now.
+Virtax's own tests pass with the change on 0.1.30: 310 of the monitor and 122 that need KVM, 15 that save a whole machine and carry it on, 1,281 of the cluster's library, and some 4,000 of the worker, storage, ingress, control plane, installer, guest's init and `vx`. Two failed once and passed when run again, one of the ingress node (15 times of 15) and one of `vx` at a terminal (290 of 290 after it); that second group fails now and then without Plug too. The one of certificates over ACME was not run, for want of its test server, and none was run on arm64. The suite was worth having. One of its KVM tests failed beside ours and never alone, and showed that starting a device's program forked the monitor, which takes private memory out of the machine's sight. It is started without a fork now.
 
 ## What it does not do
 

@@ -65,6 +65,8 @@ func sayable(doing string, err error) string {
 		return wrapping(doing, known.err, known.Unwrap())
 	case *cutShort:
 		return wrapping(doing, known, known.err)
+	case *cutLayer:
+		return wrapping(doing, known, known.err)
 	case *name.ErrBadName:
 		// Its words repeat the name whole, which may hold a credential.
 		return "the image's name does not parse as a reference"

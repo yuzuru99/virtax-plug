@@ -48,8 +48,49 @@ pub(crate) fn a_tar() -> Vec<u8> {
     a_tar_of(b"hi")
 }
 
+/// A layer of `entries`, each a name and what it holds: a directory when
+/// the name ends with "/", else a file.
+pub(crate) fn a_tar_with(entries: &[(&str, &[u8])]) -> Vec<u8> {
+    let mut tar = tar::Builder::new(Vec::new());
+    for (name, content) in entries {
+        let mut header = tar::Header::new_gnu();
+        if name.ends_with('/') {
+            header.set_entry_type(tar::EntryType::Directory);
+            header.set_mode(0o755);
+            header.set_size(0);
+        } else {
+            header.set_mode(0o644);
+            header.set_size(content.len() as u64);
+        }
+        header.set_cksum();
+        tar.append_data(&mut header, name, *content)
+            .expect("an entry");
+    }
+    tar.into_inner().expect("a tar")
+}
+
+/// An image whose base has /app with a file in it, whose next layer removes
+/// /app, and whose last makes it again with another file, as `RUN rm -rf
+/// /app` and `COPY . /app` do.
+pub(crate) fn an_app_removed_and_made_again() -> (ImageName, ImageDigest) {
+    served(
+        serde_json::json!({ "config": { "Cmd": ["/app/run"] } }),
+        vec![
+            Layer::tar(a_tar_with(&[
+                ("app/", b""),
+                ("app/old.conf", b"old"),
+                ("etc/", b""),
+                ("etc/kept", b"kept"),
+            ])),
+            Layer::tar(a_tar_with(&[(".wh.app", b"")])),
+            Layer::tar(a_tar_with(&[("app/", b""), ("app/new.conf", b"new")])),
+        ],
+    )
+}
+
 /// One layer as the manifest names it: its bytes, their media type, and the
 /// diff id the config gives it.
+#[derive(Clone)]
 pub(crate) struct Layer {
     bytes: Vec<u8>,
     media_type: &'static str,
@@ -158,6 +199,32 @@ struct Serving {
     retry_after: Option<&'static str>,
     /// Whether a HEAD's answer leaves out the manifest's digest.
     head_without_digest: bool,
+    /// A blob sent as [`Cut`] says.
+    cut: Option<Cut>,
+}
+
+/// A blob sent with `framing`, and its body ended half way, the connection
+/// closed, the first `times` it is asked.
+#[derive(Clone)]
+pub(crate) struct Cut {
+    blob: String,
+    framing: Framing,
+    times: Arc<std::sync::atomic::AtomicUsize>,
+}
+
+/// How a registry says where a blob's body ends.
+#[derive(Clone, Copy, Debug)]
+pub(crate) enum Framing {
+    /// By its Content-Length.
+    Length,
+    /// By its chunks, with no Content-Length.
+    Chunked,
+    /// By closing the connection, with neither.
+    Closing,
+}
+
+impl Framing {
+    pub(crate) const ALL: [Self; 3] = [Self::Length, Self::Chunked, Self::Closing];
 }
 
 impl Serving {
@@ -258,13 +325,45 @@ fn serve_with(
                 } else {
                     said.push_str(&format!("Docker-Content-Digest: {digest}\r\n"));
                 }
+                let cut = serving.cut.as_ref().filter(|cut| {
+                    path.strip_prefix("/v2/test/image/blobs/") == Some(cut.blob.as_str())
+                });
+                let framing = cut.map_or(Framing::Length, |cut| cut.framing);
+                let half = cut.is_some_and(|cut| {
+                    cut.times
+                        .try_update(
+                            std::sync::atomic::Ordering::SeqCst,
+                            std::sync::atomic::Ordering::SeqCst,
+                            |left| left.checked_sub(1),
+                        )
+                        .is_ok()
+                });
+                let length = match framing {
+                    Framing::Length => format!("Content-Length: {}\r\n", body.len()),
+                    Framing::Chunked => String::from("Transfer-Encoding: chunked\r\n"),
+                    Framing::Closing => String::new(),
+                };
                 let head = format!(
-                    "HTTP/1.1 {status}\r\nContent-Type: {kind}\r\nContent-Length: {}\r\n{said}Connection: close\r\n\r\n",
-                    body.len()
+                    "HTTP/1.1 {status}\r\nContent-Type: {kind}\r\n{length}{said}Connection: close\r\n\r\n"
                 );
                 let _ = stream.write_all(head.as_bytes());
                 if method != "HEAD" {
-                    let _ = stream.write_all(&body);
+                    let sent = if half {
+                        &body[..body.len() / 2]
+                    } else {
+                        &body[..]
+                    };
+                    let _ = match framing {
+                        Framing::Chunked => {
+                            let _ = stream.write_all(format!("{:x}\r\n", body.len()).as_bytes());
+                            let _ = stream.write_all(sent);
+                            match half {
+                                true => Ok(()),
+                                false => stream.write_all(b"\r\n0\r\n\r\n"),
+                            }
+                        }
+                        Framing::Length | Framing::Closing => stream.write_all(sent),
+                    };
                 }
             });
         }
@@ -307,6 +406,81 @@ pub(crate) fn served_busy(
         },
     );
     (image, ImageDigest::new(digest))
+}
+
+/// As [`served`], from a registry that sends the blob of `layers[cut]` with
+/// `framing` and ends its body half way the first `times` it is asked.
+pub(crate) fn served_cut(
+    layers: Vec<Layer>,
+    cut: usize,
+    framing: Framing,
+    times: usize,
+) -> (ImageName, ImageDigest) {
+    let blob = sha256(&layers[cut].bytes);
+    let (manifest, digest, blobs) = manifest_of(a_config(), layers, architecture());
+    let image = serve_with(
+        vec![(digest.clone(), MANIFEST, manifest)],
+        blobs,
+        |_| None,
+        Serving {
+            cut: Some(Cut {
+                blob,
+                framing,
+                times: Arc::new(times.into()),
+            }),
+            ..Serving::default()
+        },
+    );
+    (image, ImageDigest::new(digest))
+}
+
+/// As [`served_cut`], of one layer, never cut, whose manifest gives it
+/// `more` bytes than its blob holds.
+fn served_claiming_more(layer: Layer, more: usize, framing: Framing) -> (ImageName, ImageDigest) {
+    let (manifest, _, blobs) = manifest_of(a_config(), vec![layer], architecture());
+    let mut manifest: serde_json::Value = serde_json::from_slice(&manifest).expect("a manifest");
+    let size = manifest["layers"][0]["size"].as_u64().expect("a size");
+    manifest["layers"][0]["size"] = (size + more as u64).into();
+    let manifest = serde_json::to_vec(&manifest).expect("a manifest");
+    let digest = sha256(&manifest);
+    let blob = blobs[1].0.clone();
+    let image = serve_with(
+        vec![(digest.clone(), MANIFEST, manifest)],
+        blobs,
+        |_| None,
+        Serving {
+            cut: Some(Cut {
+                blob,
+                framing,
+                times: Arc::new(0.into()),
+            }),
+            ..Serving::default()
+        },
+    );
+    (image, ImageDigest::new(digest))
+}
+
+/// Bytes that do not compress: `length` of them.
+fn noise(length: usize) -> Vec<u8> {
+    (0..length as u64)
+        .map(|at| (at.wrapping_mul(0x9e37_79b9_7f4a_7c15) >> 56) as u8)
+        .collect()
+}
+
+/// A layer of one file of 256 KiB, as a tar.
+pub(crate) fn a_big_layer() -> Layer {
+    Layer::tar(a_tar_of(&noise(256 << 10)))
+}
+
+/// `tar`, gzipped, as a layer of the tar's diff id.
+fn gzipped(tar: &[u8]) -> Layer {
+    let mut zipped = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::fast());
+    zipped.write_all(tar).expect("gzipped");
+    Layer {
+        diff_id: sha256(tar),
+        bytes: zipped.finish().expect("gzipped"),
+        media_type: "application/vnd.oci.image.layer.v1.tar+gzip",
+    }
 }
 
 /// A registry's too-many-requests, as Docker Hub words it.
@@ -450,6 +624,88 @@ fn a_layer_whose_tar_stops_inside_a_file_is_no_such_image_even_with_its_right_di
         matches!(&failed, Err(ImageError::NoSuchImage { .. })),
         "{failed:?}"
     );
+}
+
+#[test]
+fn a_layer_whose_download_is_cut_half_way_is_busy_and_converts_when_asked_again() {
+    for framing in Framing::ALL {
+        for (kind, layer) in [
+            ("tar", a_big_layer()),
+            ("gzip", gzipped(&a_tar_of(&noise(256 << 10)))),
+        ] {
+            let (image, digest) = served_cut(vec![Layer::tar(a_tar()), layer], 1, framing, 1);
+            let failed = converted(&image, &digest);
+            assert!(
+                matches!(&failed, Err(ImageError::Busy { reason, retry_after: None, .. }) if reason.contains("layer's bytes stopped after")),
+                "{framing:?} {kind}: {failed:?}"
+            );
+            let converted = converted(&image, &digest)
+                .unwrap_or_else(|error| panic!("{framing:?} {kind}: {error}"));
+            assert_eq!(converted.says.args, ["/hello"], "{framing:?} {kind}");
+        }
+    }
+}
+
+#[test]
+fn a_blob_shorter_than_its_manifest_says_sent_whole_by_its_length_or_chunks_is_no_such_image() {
+    for framing in [Framing::Length, Framing::Chunked] {
+        let (image, digest) = served_claiming_more(a_big_layer(), 4096, framing);
+        let failed = converted(&image, &digest);
+        assert!(
+            matches!(&failed, Err(ImageError::NoSuchImage { reason, .. }) if reason.contains("not of the digest or size it was asked for")),
+            "{framing:?}: {failed:?}"
+        );
+    }
+    // An answer with neither ends only as its connection closes: so short a
+    // blob cannot be told from a cut, and is asked again.
+    let (image, digest) = served_claiming_more(a_big_layer(), 4096, Framing::Closing);
+    let failed = converted(&image, &digest);
+    assert!(
+        matches!(&failed, Err(ImageError::Busy { reason, .. }) if reason.contains("layer's bytes stopped after")),
+        "{failed:?}"
+    );
+}
+
+#[test]
+fn a_layer_the_registry_sends_to_a_store_is_busy_when_cut_there_and_no_such_image_when_it_ends_short()
+ {
+    for (store, busy) in [(Store::Cuts, true), (Store::EndsShort, false)] {
+        let (image, digest) = served_redirecting(a_store(store));
+        let failed = convert(
+            &image,
+            &digest,
+            None,
+            &Reach::Operator,
+            &std::env::temp_dir(),
+            &mut super::tests::Memory(Vec::new()),
+        );
+        match busy {
+            true => assert!(
+                matches!(&failed, Err(ImageError::Busy { reason, .. }) if reason.contains("layer's bytes stopped after")),
+                "{store:?}: {failed:?}"
+            ),
+            false => assert!(
+                matches!(&failed, Err(ImageError::NoSuchImage { .. })),
+                "{store:?}: {failed:?}"
+            ),
+        }
+    }
+}
+
+#[test]
+fn a_gzip_layer_sent_whole_that_stops_short_is_no_such_image_even_with_its_right_digest() {
+    let tar = a_tar_of(&noise(256 << 10));
+    let mut layer = gzipped(&tar);
+    layer.bytes.truncate(layer.bytes.len() / 2);
+    for framing in Framing::ALL {
+        let (image, digest) =
+            served_cut(vec![Layer::tar(tar.clone()), layer.clone()], 1, framing, 0);
+        let failed = converted(&image, &digest);
+        assert!(
+            matches!(&failed, Err(ImageError::NoSuchImage { reason, .. }) if reason.contains("unexpected EOF")),
+            "{framing:?}: {failed:?}"
+        );
+    }
 }
 
 #[test]
@@ -599,6 +855,38 @@ fn a_registry_that_answers_too_many_requests_with_no_body_is_busy_not_no_such_im
 }
 
 #[test]
+fn a_guest_service_s_files_from_a_busy_registry_or_a_cut_layer_are_said_busy_and_unpacked_when_asked_again()
+ {
+    let (image, digest) = served_busy(vec![Layer::tar(a_tar())], 1, too_many_requests());
+    let directory = tempfile::tempdir().expect("a temporary directory");
+    let into = directory.path().join("files");
+    let failed = unpack(&image, &digest, None, &Reach::Operator, &into);
+    assert!(
+        matches!(&failed, Err(UnpackError::Busy { reason, .. }) if reason.contains("429 Too Many Requests")),
+        "{failed:?}"
+    );
+    assert!(
+        failed.is_err_and(|error| error.to_string().starts_with("the registry of ")),
+        "said as busy, not as no such image"
+    );
+    let unpacked = unpack(&image, &digest, None, &Reach::Operator, &into)
+        .expect("the files are unpacked once the registry serves");
+    assert_eq!(unpacked.says.args, ["/hello"]);
+    assert_eq!(std::fs::read(into.join("hello")).expect("its file"), b"hi");
+
+    let (image, digest) = served_cut(vec![a_big_layer()], 0, Framing::Length, 1);
+    let into = directory.path().join("cut");
+    let failed = unpack(&image, &digest, None, &Reach::Operator, &into);
+    assert!(
+        matches!(&failed, Err(UnpackError::Busy { reason, .. }) if reason.contains("layer's bytes stopped after")),
+        "{failed:?}"
+    );
+    let unpacked = unpack(&image, &digest, None, &Reach::Operator, &into)
+        .expect("the files are unpacked once the layer comes whole");
+    assert_eq!(unpacked.says.args, ["/hello"]);
+}
+
+#[test]
 fn a_registry_s_errors_of_its_own_are_busy_by_their_codes_and_status() {
     for (answer, words) in [
         (
@@ -668,6 +956,9 @@ enum Store {
     Stalls,
     /// Sends less of the body than its length.
     Cuts,
+    /// Sends a body of 100 bytes whole, by its length: less than the
+    /// manifest gives the layer.
+    EndsShort,
     /// Is not listening.
     Refuses,
     /// Answers 403 with S3's error, which repeats the request's signature.
@@ -681,8 +972,14 @@ const PRESIGNED: &str = "?X-Amz-Credential=CREDSECRET&X-Amz-Signature=SIGSECRET"
 /// a blob on it.
 fn a_store(store: Store) -> String {
     let listener = TcpListener::bind((host_address(), 0)).expect("a port");
+    // A store's own path, in distribution's layout for S3, GCS and Azure
+    // where it ends short: it holds "/blobs/" too.
+    let path = match store {
+        Store::EndsShort => "/docker/registry/v2/blobs/sha256/ab/abcd/data",
+        _ => "/bucket/blob",
+    };
     let url = format!(
-        "http://{}/bucket/blob{PRESIGNED}",
+        "http://{}{path}{PRESIGNED}",
         listener.local_addr().expect("an address")
     );
     if let Store::Refuses = store {
@@ -705,6 +1002,12 @@ fn a_store(store: Store) -> String {
                     Store::Cuts => {
                         let _ = stream.write_all(
                             b"HTTP/1.1 200 OK\r\nContent-Length: 4096\r\nConnection: close\r\n\r\n",
+                        );
+                        let _ = stream.write_all(&[0u8; 100]);
+                    }
+                    Store::EndsShort => {
+                        let _ = stream.write_all(
+                            b"HTTP/1.1 200 OK\r\nContent-Length: 100\r\nConnection: close\r\n\r\n",
                         );
                         let _ = stream.write_all(&[0u8; 100]);
                     }
@@ -811,7 +1114,13 @@ fn served_redirecting(location: String) -> (ImageName, ImageDigest) {
 #[test]
 fn a_layer_the_registry_sends_to_a_presigned_url_fails_in_words_without_its_signature() {
     let stall = std::time::Duration::from_secs(1);
-    for store in [Store::Stalls, Store::Cuts, Store::Refuses, Store::Forbids] {
+    for store in [
+        Store::Stalls,
+        Store::Cuts,
+        Store::EndsShort,
+        Store::Refuses,
+        Store::Forbids,
+    ] {
         let (image, digest) = served_redirecting(a_store(store));
         let reach = Reach::Operator.told();
         for (road, outcome) in [
@@ -987,4 +1296,23 @@ fn a_name_of_one_image_that_answers_a_head_is_not_fetched_again() {
         }
     );
     assert_eq!(serving.heard(), ["HEAD latest"]);
+}
+
+#[test]
+fn a_guest_service_s_files_hold_nothing_of_a_directory_a_layer_removes_and_a_later_one_makes_again()
+{
+    let (image, digest) = an_app_removed_and_made_again();
+    let directory = tempfile::tempdir().expect("a temporary directory");
+    let into = directory.path().join("files");
+    unpack(&image, &digest, None, &Reach::Operator, &into).expect("the files are unpacked");
+    let mut app: Vec<_> = std::fs::read_dir(into.join("app"))
+        .expect("/app is made again")
+        .map(|entry| entry.expect("an entry").file_name())
+        .collect();
+    app.sort();
+    assert_eq!(app, ["new.conf"]);
+    assert_eq!(
+        std::fs::read(into.join("etc/kept")).expect("the file beside"),
+        b"kept"
+    );
 }

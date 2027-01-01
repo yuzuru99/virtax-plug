@@ -630,6 +630,11 @@ impl i::inside_server::Inside for Fake {
                 heard.extend(chunk.bytes);
             }
         }
+        if start.service == "try-slow" {
+            // A guest service's own operation that is done only after the bound: its headers come with its answer.
+            tokio::time::sleep(virtax_client::ANSWER_WITHIN + std::time::Duration::from_secs(2))
+                .await;
+        }
         let answer = if start.service == "try-count" {
             format!("{} messages: {}", messages.len(), messages.join(" "))
         } else {
@@ -2077,6 +2082,33 @@ async fn call_sends_what_it_reads_before_it_waits_for_an_answer() {
     assert_eq!(
         text(&output.stdout),
         "try-echo /virtax.echo.Echo/Say heard said"
+    );
+}
+
+/// A guest service's own operation waits by design: one that answers only after the 60 s bound is answered.
+#[tokio::test]
+async fn a_call_whose_service_answers_after_the_bound_is_answered() {
+    let api = serve(88).await;
+    let output = tokio::time::timeout(
+        virtax_client::ANSWER_WITHIN + std::time::Duration::from_secs(30),
+        vx(
+            api,
+            &[
+                "machine",
+                "call",
+                "mch_1",
+                "try-slow",
+                "/virtax.slow.Slow/Run",
+            ],
+            b"run",
+        ),
+    )
+    .await
+    .expect("vx answers once the service is done");
+    assert!(output.status.success(), "{}", text(&output.stderr));
+    assert_eq!(
+        text(&output.stdout),
+        "try-slow /virtax.slow.Slow/Run heard run"
     );
 }
 

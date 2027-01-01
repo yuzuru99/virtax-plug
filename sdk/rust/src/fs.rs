@@ -166,7 +166,13 @@ impl Fs {
                 .transpose()?,
             user: self.user.clone(),
         };
-        let answers = self.client.services.fs.clone().read(request).await?;
+        let answers = self
+            .client
+            .services
+            .fs
+            .clone()
+            .read(due_at_once(request))
+            .await?;
         Ok(Box::pin(answers.into_inner().filter_map(
             |read| match read {
                 Ok(read) => Read::from_wire(read).map(Ok),
@@ -285,7 +291,13 @@ impl Fs {
             path: path.into(),
             user: self.user.clone(),
         };
-        let entries = self.client.services.fs.clone().list(request).await?;
+        let entries = self
+            .client
+            .services
+            .fs
+            .clone()
+            .list(due_at_once(request))
+            .await?;
         Ok(Box::pin(entries.into_inner().map(|entry| {
             entry.map(Entry::from_wire).map_err(Error::from)
         })))
@@ -435,4 +447,11 @@ impl<E> Stream for UntilFailed<E> {
             Poll::Pending => Poll::Pending,
         }
     }
+}
+
+/// A read's answers, and a list's, are due at once: each within the bound from when it is asked for.
+fn due_at_once<T>(message: T) -> tonic::Request<T> {
+    let mut request = tonic::Request::new(message);
+    request.extensions_mut().insert(virtax_client::DueAtOnce);
+    request
 }

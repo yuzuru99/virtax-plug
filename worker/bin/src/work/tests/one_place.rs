@@ -321,7 +321,7 @@ fn a_start_from_regions_recorded_twice_over_three_captures_makes_none_uncertain(
 }
 
 /// A machine on a worker whose record holds `regions`.
-fn on_a_worker(regions: Vec<Region>) -> crate::state::Machine {
+pub(super) fn on_a_worker(regions: Vec<Region>) -> crate::state::Machine {
     use crate::state::{Boot, InterruptController, Phase, Shape};
     crate::state::Machine {
         interrupt_controller: InterruptController::GicV3,
@@ -376,7 +376,7 @@ fn a_merge_takes_nothing_of_a_region_a_start_would_not_make() {
     let under = layers(&["b.01", "b.02", "a.01"]);
     let own = MemoryLayerName::from("a.02");
     assert!(
-        !mergeable(&state, &a, (0, GIB), &under, &own).is_empty(),
+        !mergeable(&state, &a, (0, GIB), &under, &own, &Default::default()).is_empty(),
         "alone: merged"
     );
     state.machines.insert(
@@ -387,9 +387,61 @@ fn a_merge_takes_nothing_of_a_region_a_start_would_not_make() {
         ]),
     );
     assert_eq!(
-        mergeable(&state, &a, (0, GIB), &under, &own),
+        mergeable(&state, &a, (0, GIB), &under, &own, &Default::default()),
         Vec::<MemoryLayerName>::new(),
         "beside another region at its place: nothing merged"
+    );
+}
+
+#[test]
+fn a_region_with_nothing_to_merge_reads_no_chains_of_the_record() {
+    let mut state = crate::state::State::new(64 << 20, Vec::new());
+    for (layer, whole) in [
+        ("a.00", true),
+        ("a.01", false),
+        ("a.02", true),
+        ("a.03", true),
+    ] {
+        state.memory.insert(
+            MemoryLayerName::from(layer),
+            crate::state::MemoryLayer {
+                size: 4096,
+                segments: Vec::new(),
+                whole,
+                here: Default::default(),
+            },
+        );
+    }
+    let a = MachineId::from("a");
+    let own = MemoryLayerName::from("a.04");
+    let chains = std::cell::OnceCell::new();
+    assert_eq!(
+        mergeable(
+            &state,
+            &a,
+            (0, GIB),
+            &layers(&["a.00", "a.01", "a.02"]),
+            &own,
+            &chains
+        ),
+        Vec::<MemoryLayerName>::new(),
+        "no two whole layers lie one on the other"
+    );
+    assert!(chains.get().is_none(), "the record's chains were read");
+    assert_eq!(
+        mergeable(
+            &state,
+            &a,
+            (0, GIB),
+            &layers(&["a.01", "a.02", "a.03"]),
+            &own,
+            &chains
+        ),
+        layers(&["a.02", "a.03"]),
+    );
+    assert!(
+        chains.get().is_some(),
+        "a run to merge is judged by the chains"
     );
 }
 
@@ -491,6 +543,7 @@ fn a_copy_an_older_build_merged_merges_again() {
             (0, GIB),
             &layers(&["copy.0m", "src.0c", "copy.0d", "copy.0e"]),
             &MemoryLayerName::from("copy.0f"),
+            &Default::default(),
         )
         .is_empty(),
         "it merges"

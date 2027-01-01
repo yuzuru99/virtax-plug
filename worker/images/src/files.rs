@@ -13,6 +13,10 @@ const OWNER_MAY_WRITE: u32 = 0o700;
 pub enum UnpackError {
     #[error("no such image: {image}: {reason}")]
     NoSuchImage { image: ImageName, reason: String },
+    /// The registry answered what may change when asked again, as
+    /// [`crate::ImageError::Busy`] says it.
+    #[error("the registry of {image} answered: {reason}")]
+    Busy { image: ImageName, reason: String },
     #[error("the image's files could not be put in {into}")]
     Unwritten {
         into: String,
@@ -75,8 +79,14 @@ pub fn unpack_for(
         &mut tar,
     ) {
         go::Outcome::Done { text, .. } => text,
-        go::Outcome::Unusable(reason) | go::Outcome::Busy(reason) => {
+        go::Outcome::Unusable(reason) => {
             return Err(UnpackError::NoSuchImage {
+                image: image.clone(),
+                reason,
+            });
+        }
+        go::Outcome::Busy(reason) => {
+            return Err(UnpackError::Busy {
                 image: image.clone(),
                 reason,
             });

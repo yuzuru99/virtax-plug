@@ -91,6 +91,9 @@ struct Held {
     why_ended: Option<String>,
     /// Whether that end was a fault.
     faulted: bool,
+    /// Whether its pause holds it still for a moment ([`proto::PauseRequest`]):
+    /// a call asked meanwhile waits for the resume rather than being refused.
+    still: bool,
     /// How its disks end, while the machine ends itself: a stop given then
     /// says the machine gone, so that nothing waits on a storage server.
     leaving: Option<Arc<crate::vm::virtio::vhost_user::Leaving>>,
@@ -108,6 +111,9 @@ struct Shared {
     /// Told whenever a machine that ended itself is stopped, for what waits
     /// for that without holding `holding`.
     ended: std::sync::Condvar,
+    /// Told whenever a machine's hold for a moment begins or ends, for the
+    /// calls that wait on it ([`Orders::callable`]).
+    still: tokio::sync::Notify,
     changes: watch::Sender<proto::HoldingAnswer>,
     out: crate::vm::serial::Output,
     runs: std::sync::atomic::AtomicU64,
@@ -139,13 +145,29 @@ async fn msrs_asked(asked: bool, read: impl FnOnce() -> Vec<u32> + Send + 'stati
     }
 }
 
-/// Says `msrs` with how a machine that runs is built; nothing else gains them.
-fn with_msrs(answered: &mut proto::HoldingAnswer, msrs: Vec<u32>) {
+/// Says `msrs` with how a machine that runs is built, and, for one shown
+/// VMX, the VMX capabilities of this host by value; nothing else gains them.
+/// Says, with how a running machine is built, the MSRs its state carries,
+/// its VMX capabilities where it is shown VMX, and the newest version its
+/// state may be saved in: 2 once its processors were `seen` to hold a
+/// hypervisor it runs itself, 1 otherwise. That one is decided by what was
+/// seen, not by what it is shown: nearly every x86-64 machine of a host with
+/// nesting on is shown VMX or SVM, and only those that use it hold anything
+/// a vmm of a build before could not take.
+fn with_msrs(answered: &mut proto::HoldingAnswer, msrs: Vec<u32>, seen: bool) {
     if let Some(proto::holding_answer::Holding::Busy(busy)) = &mut answered.holding
         && let Some(built) = busy.built.as_mut()
         && !built.shown.is_empty()
     {
         built.msrs = msrs;
+        let shown = built.shown.parse::<crate::vm::arch::Shown>().ok();
+        if shown
+            .as_ref()
+            .is_some_and(crate::vm::arch::Shown::shows_vmx)
+        {
+            built.vmx = crate::vm::arch::vmx_capabilities();
+        }
+        built.saved_in = crate::saved::saved_in(seen);
     }
 }
 
@@ -197,6 +219,10 @@ fn busy(held: &Held) -> proto::Busy {
         reset: held.vm.as_ref().map_or_else(Vec::new, Vm::reset),
         why_ended: held.why_ended.clone(),
         faulted: held.faulted,
+        restored_without_hypervisor: held
+            .vm
+            .as_ref()
+            .is_some_and(Vm::restored_without_hypervisor),
     }
 }
 
@@ -225,6 +251,8 @@ fn as_built(shape: &Shape) -> proto::AsBuilt {
         assets: None,
         shown: String::new(),
         msrs: Vec::new(),
+        vmx: Vec::new(),
+        saved_in: 0,
     }
 }
 
@@ -333,6 +361,22 @@ fn blocks_lost(lost: &[String]) -> Status {
         if lost.len() == 1 { "" } else { "s" },
         lost.join(", ")
     ))
+}
+
+/// A save that failed: one refused for a processor in system management mode
+/// with a hypervisor of its machine's own on says so (HeldInSmm), so that
+/// the worker may ask again, or without that hypervisor; any other cannot
+/// save, in the error's words.
+fn not_saved(error: &anyhow::Error) -> Status {
+    match error.downcast_ref::<crate::vm::HeldInSmm>() {
+        Some(_) => failure(
+            Code::FailedPrecondition,
+            format!("{error:#}"),
+            "virtax.vmm.HeldInSmm",
+            &proto::HeldInSmm {},
+        ),
+        None => cannot_save(format!("{error:#}")),
+    }
 }
 
 /// A start or a restore that failed: one for a register this host does not
@@ -664,6 +708,65 @@ impl Held {
 }
 
 impl Orders {
+    /// The run and the connection a call of kind `own` is made on. A machine
+    /// held still for a moment is running to whoever calls it: a call asked
+    /// meanwhile waits for its resume and is made then (control/inside), as
+    /// one open before the hold waits through it; one paused otherwise, or in
+    /// no phase that runs, is refused.
+    async fn callable(
+        &self,
+        own: crate::call::Kind,
+    ) -> Result<
+        (
+            u64,
+            (
+                tonic::transport::Channel,
+                std::sync::Arc<tokio::sync::Semaphore>,
+            ),
+        ),
+        Status,
+    > {
+        loop {
+            let mut changes = self.shared.changes.subscribe();
+            changes.borrow_and_update();
+            let still = self.shared.still.notified();
+            tokio::pin!(still);
+            still.as_mut().enable();
+            let found = self
+                .blocking(move |shared| {
+                    let mut holding = lock(&shared.holding);
+                    let Holding::Busy(held) = &mut *holding else {
+                        return Err(unoccupied());
+                    };
+                    if held.ending {
+                        return Err(ending());
+                    }
+                    if held.phase == Phase::Paused && held.still {
+                        return Ok(None);
+                    }
+                    let (Phase::Running, Some(vm)) = (held.phase, &held.vm) else {
+                        return Err(wrong_phase(held.phase));
+                    };
+                    let run = held.run;
+                    let (connector, paused) = (vm.connector(), vm.paused());
+                    let channel = held
+                        .connections
+                        .held(own, run, || crate::call::channel(connector, paused));
+                    Ok(Some((run, channel)))
+                })
+                .await?;
+            if let Some(found) = found {
+                return Ok(found);
+            }
+            tokio::select! {
+                changed = changes.changed() => if changed.is_err() {
+                    return Err(unoccupied());
+                },
+                () = &mut still => {}
+            }
+        }
+    }
+
     pub fn new(storage: Storage, assets: PathBuf, stopping: CancellationToken) -> Self {
         Self::with_telemetry(storage, assets, stopping, None)
     }
@@ -691,6 +794,7 @@ impl Orders {
                 holding: Mutex::new(holding),
                 ended: std::sync::Condvar::new(),
                 changes,
+                still: tokio::sync::Notify::new(),
                 out,
                 runs: std::sync::atomic::AtomicU64::new(0),
                 telemetry,
@@ -1122,14 +1226,6 @@ impl Drop for Ended<'_> {
 
 type Answers<T> = Pin<Box<dyn Stream<Item = Result<T, Status>> + Send>>;
 
-/// Whether a call failed on its way to init rather than in init.
-fn broken(status: &Status) -> bool {
-    matches!(
-        status.code(),
-        Code::Unavailable | Code::Cancelled | Code::Unknown
-    )
-}
-
 /// What a stream this vmm answers carries, until the vmm stops: then it is
 /// finished when its machine had stopped (or there was none), and cut, an
 /// unavailable failure, when the vmm lets go of a machine that runs on (a
@@ -1196,10 +1292,22 @@ impl vmm_server::Vmm for Orders {
         &self,
         request: Request<proto::HoldingRequest>,
     ) -> Result<Response<proto::HoldingAnswer>, Status> {
-        let msrs = msrs_asked(request.into_inner().msrs, crate::vm::arch::msrs_carried).await;
+        let msrs = msrs_asked(request.into_inner().msrs, || {
+            // Read on the same blocking thread, once: a processor of a
+            // machine of its own.
+            let _ = crate::vm::arch::vmx_capabilities();
+            crate::vm::arch::msrs_carried()
+        })
+        .await;
         self.blocking(move |shared| {
-            let mut answered = answer(&lock(&shared.holding));
-            with_msrs(&mut answered, msrs);
+            let holding = lock(&shared.holding);
+            let mut answered = answer(&holding);
+            let seen = match &*holding {
+                Holding::Busy(held) => held.vm.as_ref().is_some_and(Vm::hypervisor_seen),
+                _ => false,
+            };
+            drop(holding);
+            with_msrs(&mut answered, msrs, seen);
             Ok(Response::new(answered))
         })
         .await
@@ -1319,6 +1427,7 @@ impl vmm_server::Vmm for Orders {
                 ending: false,
                 why_ended: None,
                 faulted: false,
+                still: false,
                 leaving: None,
             };
             if let Some(sink) = &shared.telemetry {
@@ -1357,6 +1466,7 @@ impl vmm_server::Vmm for Orders {
                 held.fittings.state = state;
                 return Err(not_started(&error));
             }
+            held.still = false;
             held.phase = if paused {
                 Phase::Paused
             } else {
@@ -1459,6 +1569,7 @@ impl vmm_server::Vmm for Orders {
                 shared.publish(&holding);
                 return Err(status);
             }
+            held.still = false;
             held.phase = if paused {
                 Phase::Paused
             } else {
@@ -1557,15 +1668,25 @@ impl vmm_server::Vmm for Orders {
 
     async fn pause(
         &self,
-        _request: Request<proto::PauseRequest>,
+        request: Request<proto::PauseRequest>,
     ) -> Result<Response<proto::Busy>, Status> {
-        self.blocking(|shared| {
+        let still = request.into_inner().still;
+        self.blocking(move |shared| {
             let mut holding = lock(&shared.holding);
             let Holding::Busy(held) = &mut *holding else {
                 return Err(unoccupied());
             };
             if held.ending {
                 return Err(ending());
+            }
+            // A hold that leaves its machine paused lets go of its moment: what
+            // waited on it is answered as a paused machine answers.
+            if held.phase == Phase::Paused && !still {
+                held.still = false;
+                let reply = busy(held);
+                shared.publish(&holding);
+                shared.still.notify_waiters();
+                return Ok(Response::new(reply));
             }
             let (Phase::Running, Some(vm)) = (held.phase, &held.vm) else {
                 return Err(wrong_phase(held.phase));
@@ -1579,8 +1700,10 @@ impl vmm_server::Vmm for Orders {
                 return Err(ending());
             }
             held.phase = Phase::Paused;
+            held.still = still;
             let reply = busy(held);
             shared.publish(&holding);
+            shared.still.notify_waiters();
             Ok(Response::new(reply))
         })
         .await
@@ -1606,8 +1729,10 @@ impl vmm_server::Vmm for Orders {
                 return Err(blocks_lost(&lost));
             }
             held.phase = Phase::Running;
+            held.still = false;
             let reply = busy(held);
             shared.publish(&holding);
+            shared.still.notify_waiters();
             Ok(Response::new(reply))
         })
         .await
@@ -1615,9 +1740,13 @@ impl vmm_server::Vmm for Orders {
 
     async fn save(
         &self,
-        _request: Request<proto::SaveRequest>,
+        request: Request<proto::SaveRequest>,
     ) -> Result<Response<proto::Saved>, Status> {
-        self.blocking(|shared| {
+        let in_smm = match request.into_inner().without_hypervisor {
+            true => crate::vm::InSmm::LetGo,
+            false => crate::vm::InSmm::Refused,
+        };
+        self.blocking(move |shared| {
             let mut holding = lock(&shared.holding);
             let Holding::Busy(held) = &mut *holding else {
                 return Err(unoccupied());
@@ -1629,9 +1758,8 @@ impl vmm_server::Vmm for Orders {
                 return Err(wrong_phase(held.phase));
             };
             let started = std::time::Instant::now();
-            let (mut state, mut steps) = vm
-                .save_timed()
-                .map_err(|error| cannot_save(format!("{error:#}")))?;
+            let (mut state, mut steps) =
+                vm.save_timed(in_smm).map_err(|error| not_saved(&error))?;
             let mut last = std::time::Instant::now();
             if let Some(shown) = held.shown(&shared.assets).map_err(unshown)? {
                 let (name, _) = shown.seen(&shared.assets).map_err(unseen)?;
@@ -1758,31 +1886,18 @@ impl vmm_server::Vmm for Orders {
         let first = said.message().await?.ok_or_else(|| {
             Status::invalid_argument("a call names its method in its first message")
         })?;
-        let own = crate::call::on_its_own(&first.method);
-        let (run, channel) = self
-            .blocking(move |shared| {
-                let mut holding = lock(&shared.holding);
-                let Holding::Busy(held) = &mut *holding else {
-                    return Err(unoccupied());
-                };
-                if held.ending {
-                    return Err(ending());
-                }
-                let (Phase::Running, Some(vm)) = (held.phase, &held.vm) else {
-                    return Err(wrong_phase(held.phase));
-                };
-                let run = held.run;
-                let (connector, paused) = (vm.connector(), vm.paused());
-                let channel = held
-                    .connections
-                    .of(own, run, || crate::call::channel(connector, paused));
-                Ok((run, channel))
-            })
-            .await?;
+        let own = crate::call::kind(&first.method);
+        let (run, channel) = self.callable(own).await?;
+        let (channel, permits) = channel;
         let said = tokio_stream::once(Ok(first)).chain(said);
-        let called = crate::call::call_with_parent(channel, said, parent).await;
+        // A call past the connection's most waits for one to end, here,
+        // with the holding let go: it holds only its own task.
+        let called = crate::call::call_held(channel, permits, said, parent).await;
+        // Only the connection's own failure lets it go: not a status init
+        // answered, nor a call that waited for a connection let go before it
+        // was made (call::failed_connection).
         if let Err(status) = &called
-            && broken(status)
+            && crate::call::failed_connection(status)
         {
             let status = status.clone();
             let _ = self
@@ -1791,7 +1906,7 @@ impl vmm_server::Vmm for Orders {
                     if let Holding::Busy(held) = &mut *holding
                         && held.connections.broke(own, run)
                     {
-                        tracing::info!(%status, ended = own, "the connection to init failed; the next call opens a new one");
+                        tracing::info!(%status, connection = ?own, "the connection to init failed; the next call opens a new one");
                     }
                     Ok(())
                 })

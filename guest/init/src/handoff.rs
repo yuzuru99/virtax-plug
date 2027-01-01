@@ -145,6 +145,25 @@ pub struct Service {
     pub pid: Option<i32>,
     #[prost(int32, optional, tag = "4")]
     pub ended: Option<i32>,
+    /// Whether the service is still to be given `config`: it ran and had
+    /// not been configured with it when its library handed it on. False
+    /// from a library that does not say, whose services are taken as
+    /// configured, as that library took them.
+    #[prost(bool, tag = "5")]
+    pub owed: bool,
+    /// What a service still to be given its config was last configured
+    /// with, when it had been.
+    #[prost(message, optional, tag = "6")]
+    pub had: Option<Had>,
+}
+
+/// What a guest service was configured with.
+#[derive(Clone, PartialEq, prost::Message)]
+pub struct Had {
+    #[prost(string, tag = "1")]
+    pub machine: String,
+    #[prost(string, tag = "2")]
+    pub config: String,
 }
 
 #[derive(Clone, PartialEq, prost::Message)]
@@ -204,6 +223,11 @@ mod tests {
                 config: "{}".into(),
                 pid: Some(43),
                 ended: None,
+                owed: true,
+                had: Some(Had {
+                    machine: "m".into(),
+                    config: "{\"a\":1}".into(),
+                }),
             }],
             unanswered: Some(127 << 8),
             marks: vec![Mark {

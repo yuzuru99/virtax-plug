@@ -26,8 +26,11 @@ with virtax.Client() as client:
     # A boot disk from an image, made and waited for in one call.
     image = client.image.oci("docker.io/library/nginx:1.29")
 
-    # A machine that boots from it, waited for until it runs.
-    machine = client.machine.create(image, name="quick-start", wait=True).machine
+    # A machine that boots from it, waited for until it runs: anything else, such as a start called off, ends here.
+    arrival = client.machine.create(image, name="quick-start", wait=True)
+    if not isinstance(arrival, virtax.Arrived):
+        raise SystemExit(f"the machine did not start: {arrival}")
+    machine = arrival.machine
 
     # Run a command inside it, send it nothing, and print what it writes.
     with client.inside.exec(machine, ["uname", "-a"]) as command:
@@ -39,8 +42,10 @@ with virtax.Client() as client:
                 case virtax.Exited(code=code):
                     print(f"exited {code}")
 
-    # Stop it, and remove it with its boot disk.
-    client.machine.stop(machine, force=True, wait=True)
+    # Stop it, and once it has stopped remove it with its boot disk.
+    stopped = client.machine.stop(machine, force=True, wait=True)
+    if not isinstance(stopped, virtax.Arrived):
+        raise SystemExit(f"the machine did not stop: {stopped}")
     client.machine.remove(machine, disks="boot")
 ```
 
@@ -87,7 +92,10 @@ with virtax.Client() as client:
 One call is one call of the control API, `client.<service>.<operation>` in the API's own names, except for a few
 conveniences, such as waiting until a machine runs, which say what they call. Sizes are ints of bytes (`virtax.GiB`
 and `virtax.MiB` help), lengths of time are `datetime.timedelta`s, and a number the API's field cannot carry as given
-is refused before anything is sent. It is typed throughout. The [reference](https://docs.virtax.dev/reference/python-sdk)
+is refused before anything is sent. A wait, such as `wait=True`, `ready` or `until`, has no limit of its own: a
+`timeout` gives it up with Python's own `TimeoutError` once that time has passed since the call was made, and only
+the wait ends, what was asked goes on. One timeout bounds the whole of a call that makes several things, and one
+given to a call that is not waited on is refused. It is typed throughout. The [reference](https://docs.virtax.dev/reference/python-sdk)
 has every call.
 
 ## License
